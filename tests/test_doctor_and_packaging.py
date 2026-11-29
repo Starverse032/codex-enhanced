@@ -211,7 +211,8 @@ with patch("ce.doctor.find_codex_binary", return_value=None):
         (checkout / "scripts" / "must-not-ship.pyo").write_bytes(b"excluded fixture")
         result = self.run_python(checkout / "scripts" / "build_dist.py")
         self.assertIn("Built ", self.successful_stdout(result).decode("utf-8"))
-        archive = checkout / "dist" / "codex-enhanced-1.0.0.zip"
+        version = json.loads((checkout / "plugins" / "codex-enhanced" / "plugin.json").read_text(encoding="utf-8"))["version"]
+        archive = checkout / "dist" / f"codex-enhanced-{version}.zip"
         checksum = archive.with_suffix(".zip.sha256")
         digest = hashlib.sha256(archive.read_bytes()).hexdigest()
         self.assertEqual(checksum.read_text(encoding="utf-8"), f"{digest}  {archive.name}\n")
@@ -240,4 +241,4 @@ with patch("ce.doctor.find_codex_binary", return_value=None):
                 self.assertNotIn("__pycache__", name)
                 self.assertFalse(name.endswith((".pyc", ".pyo")))
                 self.assertEqual(package.read(name), (checkout / name).read_bytes())
-            self.assertEqual(json.loads(package.read(prefix + "plugin.json"))["version"], "1.0.0")
+            self.assertEqual(json.loads(package.read(prefix + "plugin.json"))["version"], version)

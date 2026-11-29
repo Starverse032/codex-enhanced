@@ -118,7 +118,7 @@ class CompletionGateTests(IsolatedCETestCase):
         self.assert_blocked(self.event("Stop", stop_hook_active=True), "Complete the remaining check")
 
     def test_max_continuations_for_balanced_and_persistent(self):
-        for preset, cap in (("balanced", 2), ("persistent", 5)):
+        for preset, cap in (("balanced", 3), ("persistent", 5)):
             with self.subTest(preset=preset):
                 self.data.mkdir(exist_ok=True)
                 (self.data / "config.json").write_text(f'{{"preset": "{preset}"}}', encoding="utf-8")
@@ -168,3 +168,28 @@ class CompletionGateTests(IsolatedCETestCase):
                 self.assertEqual(self.event("Stop", last_assistant_message=answer), {})
         self.assert_blocked(self.event("Stop", last_assistant_message="The build is ready."),
                             "Deploy the application")
+
+    def test_balanced_blocks_unverified_edits_and_explicit_partial_progress(self):
+        self.event("PostToolUse", tool_name="apply_patch", tool_use_id="edit-unverif",
+                   tool_input="*** Begin Patch\n*** Update File: app.py\n*** End Patch",
+                   tool_response={"success": True})
+        self.assert_blocked(self.event("Stop", last_assistant_message="Updated app.py."),
+                            "Run a relevant verification")
+        self.event("PostToolUse", tool_name="exec_command", tool_use_id="pass-1",
+                   tool_input={"cmd": "python -m unittest"},
+                   tool_response={"exit_code": 0, "output": "OK"})
+        self.assertEqual(self.event("Stop", stop_hook_active=True, last_assistant_message="All checks pass."), {})
+
+        sid = "partial-progress"
+        self.event("PostToolUse", session_id=sid, tool_name="exec_command", tool_use_id="t1",
+                   tool_input={"cmd": "python -m unittest"}, tool_response={"exit_code": 0})
+        self.event("PostToolUse", session_id=sid, tool_name="exec_command", tool_use_id="t2",
+                   tool_input={"cmd": "python -m unittest"}, tool_response={"exit_code": 0})
+        self.assert_blocked(
+            self.event("Stop", session_id=sid, last_assistant_message="先完成了第一部分，剩余步骤尚未实现。"),
+            "Continue and complete the remaining",
+        )
+        self.assertEqual(
+            self.event("Stop", session_id=sid, stop_hook_active=True, last_assistant_message="建议你接下来运行测试。"),
+            {},
+        )

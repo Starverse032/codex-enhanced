@@ -11,7 +11,7 @@
     "nativeGoalCompat": true
   },
   "limits": {
-    "maxContinuations": 2,
+    "maxContinuations": 3,
     "delegatedMaxContinuations": 0,
     "delegatedExecMaxContinuations": 1,
     "maxConsecutiveFailures": 3,
@@ -23,10 +23,11 @@
     "maxContextChars": 1800
   },
   "completion": {
-    "requireVerificationAfterEdits": false,
+    "requireVerificationAfterEdits": true,
     "blockOnPendingTaskLedger": true,
     "blockOnUnfinishedSubagents": true,
-    "blockOnFailingVerification": true
+    "blockOnFailingVerification": true,
+    "blockOnExplicitPartialProgress": true
   },
   "guard": {
     "blockRepeatFailures": true,
@@ -53,7 +54,8 @@
         "maxContinuations": 0
       },
       "completion": {
-        "requireVerificationAfterEdits": false
+        "requireVerificationAfterEdits": false,
+        "blockOnExplicitPartialProgress": false
       },
       "guard": {
         "blockRepeatFailures": false
@@ -71,10 +73,11 @@
         "nativeGoalCompat": true
       },
       "limits": {
-        "maxContinuations": 2
+        "maxContinuations": 3
       },
       "completion": {
-        "requireVerificationAfterEdits": false
+        "requireVerificationAfterEdits": true,
+        "blockOnExplicitPartialProgress": true
       },
       "guard": {
         "blockRepeatFailures": true
@@ -95,7 +98,8 @@
         "maxContinuations": 5
       },
       "completion": {
-        "requireVerificationAfterEdits": true
+        "requireVerificationAfterEdits": true,
+        "blockOnExplicitPartialProgress": true
       },
       "guard": {
         "blockRepeatFailures": true

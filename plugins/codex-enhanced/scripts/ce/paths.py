@@ -6,6 +6,8 @@ import ntpath
 import os
 from pathlib import Path
 
+from . import MARKETPLACE_NAME, PLUGIN_NAME
+
 
 def plugin_root() -> Path:
     """Return the installed or source plugin root directory."""
@@ -42,6 +44,19 @@ def codex_home(explicit: str | Path | None = None) -> Path:
     return (Path.home() / ".codex").resolve()
 
 
+def resolve_runtime_data_dir(explicit: str | Path | None = None) -> Path:
+    """Resolve shared runtime data dir for both installed hooks and CLI."""
+    if explicit or any(
+        os.environ.get(k, "").strip()
+        for k in ("CODEX_ENHANCED_DATA", "PLUGIN_DATA", "CLAUDE_PLUGIN_DATA")
+    ):
+        return data_dir(explicit)
+    plugins = codex_home() / "plugins"
+    if (plugins / "cache" / MARKETPLACE_NAME / PLUGIN_NAME).is_dir():
+        return data_dir(plugins / "data" / f"{PLUGIN_NAME}-{MARKETPLACE_NAME}")
+    return data_dir()
+
+
 def defaults_file() -> Path:
     return plugin_root() / "config" / "defaults.json"
 
@@ -50,7 +65,7 @@ def config_file(explicit_data_dir: str | Path | None = None) -> Path:
     override = os.environ.get("CODEX_ENHANCED_CONFIG", "").strip()
     if override:
         return Path(override).expanduser().resolve()
-    return data_dir(explicit_data_dir) / "config.json"
+    return resolve_runtime_data_dir(explicit_data_dir) / "config.json"
 
 
 def sessions_dir(explicit_data_dir: str | Path | None = None) -> Path:

@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import load_config
-from .paths import codex_home, data_dir, plugin_root, sessions_dir
+from .paths import codex_home, plugin_root, resolve_runtime_data_dir, sessions_dir
 
 CE_HOOK_MARKER = "ce_hook.py"
 
@@ -157,7 +157,7 @@ def run_doctor(explicit_codex_home: str | Path | None = None, explicit_data_dir:
     """Run non-destructive environment and installation diagnostics."""
     root = plugin_root()
     c_home = codex_home(explicit_codex_home)
-    d_dir = data_dir(explicit_data_dir)
+    d_dir = resolve_runtime_data_dir(explicit_data_dir)
     checks: list[dict[str, Any]] = [
         _check_manifest(root),
         _check_hooks_file(root),

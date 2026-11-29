@@ -2,6 +2,12 @@
 
 All notable changes to Codex Enhanced (CE) are documented here.
 
+## [1.0.1] - 2026-11-29
+
+### Changed
+- Unified runtime config/data directory resolution (`resolve_runtime_data_dir()` in `paths.py`) so `ce_cli.py config` and `doctor` operate on the exact same directory used by installed hooks.
+- Strengthened default `balanced` preset (`maxContinuations: 3`, `requireVerificationAfterEdits: true`, `blockOnExplicitPartialProgress: true`) so edits without verification and explicit partial-progress stops are caught automatically while preserving Q&A pass-through.
+
 ## [1.0.0] - 2026-11-29
 
 ### Added

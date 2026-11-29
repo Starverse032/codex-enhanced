@@ -149,7 +149,7 @@ CE 内置三种预设，默认 `balanced`：
 | 预设 | `completionGate` | `taskLedger` | 交互最大自动继续次数 | 编辑后强制验证 | 拦截重复失败 |
 |---|---|---|---|---|---|
 | `light` | `false` | `false` | `0` | `false` | `false` |
-| `balanced`（默认） | `true` | `true` | `2` | `false` | `true` |
+| `balanced`（默认） | `true` | `true` | `3` | `true` | `true` |
 | `persistent` | `true` | `true` | `5` | `true` | `true` |
 
 ```bash

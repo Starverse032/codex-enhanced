@@ -21,7 +21,7 @@ class ConfigAndSecurityTests(IsolatedCETestCase):
             "retentionDays": 14, "maxContextChars": 1800,
         }
         for preset, cap, verify_after_edits in (
-            ("light", 0, False), ("balanced", 2, False), ("persistent", 5, True),
+            ("light", 0, False), ("balanced", 3, True), ("persistent", 5, True),
         ):
             with self.subTest(preset=preset):
                 path = save_config({"preset": preset})

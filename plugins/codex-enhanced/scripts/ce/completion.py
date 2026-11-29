@@ -32,11 +32,31 @@ _USER_BLOCKER = re.compile(
 )
 
 
+_PARTIAL_PROGRESS = re.compile(
+    r"(?:(?:^|\n)\s*-\s*\[\s\]\s+\S[^\n]{1,120})"
+    r"|(?:(?:还|尚)(?:未|没)(?:完成|实现|处理|修改|测试|验证|修复))"
+    r"|(?:剩余(?:工作|步骤|任务|部分)(?:还|尚)?(?:未|没))"
+    r"|(?:先完成(?:了)?(?:第一|前[一二三两1-9]|部分))"
+    r"|\b(?:not\s+yet\s+(?:implemented|completed|finished|verified|tested|fixed)"
+    r"|partially\s+(?:completed|implemented)"
+    r"|remaining\s+(?:work|tasks?|steps?|items?)\s+(?:are|is|remain)\s+(?:un(?:finished|done|implemented)|pending))\b",
+    re.IGNORECASE,
+)
+
+
 def _needs_user(value) -> bool:
     if not isinstance(value, str):
         return False
     prose = re.sub(r"(?ms)^\x60{3}[^\n]*\n.*?^\x60{3}[^\n]*", "", value[:16000])
     return bool(_USER_BLOCKER.search(prose))
+
+
+def _has_explicit_partial_progress(value) -> str | None:
+    if not isinstance(value, str):
+        return None
+    prose = re.sub(r"(?ms)^\x60{3}[^\n]*\n.*?^\x60{3}[^\n]*", "", value[:16000])
+    match = _PARTIAL_PROGRESS.search(prose)
+    return short_text(match.group(0).strip(), 100) if match else None
 
 
 def _task_expired(created_at, max_minutes: int) -> bool:
@@ -52,7 +72,7 @@ def _task_expired(created_at, max_minutes: int) -> bool:
         return False
 
 
-def _block_reason(session: dict, cfg: dict) -> str | None:
+def _block_reason(session: dict, cfg: dict, payload: dict) -> str | None:
     completion = cfg["completion"]
     task, turn = session["task"], session["turn_state"]
     if (cfg["modules"]["taskLedger"] and completion["blockOnPendingTaskLedger"]
@@ -78,6 +98,12 @@ def _block_reason(session: dict, cfg: dict) -> str | None:
             return f"{reason} Latest result: {check}" if check else reason
         if completion["requireVerificationAfterEdits"] and passed is None:
             return "Run a relevant verification for the latest edits and record the result."
+    if completion.get("blockOnExplicitPartialProgress", False) and (
+        turn["edits_in_turn"] > 0 or session["metrics"]["tool_calls"] >= 2
+    ):
+        partial = _has_explicit_partial_progress(payload.get("last_assistant_message"))
+        if partial:
+            return f"Continue and complete the remaining unverified or unfinished work ({partial}) before stopping."
     return None
 
 
@@ -108,7 +134,7 @@ def evaluate_stop(payload: dict, session: dict, cfg: dict, exec_ctx: ExecutionCo
         return {}
     if _needs_user(payload.get("last_assistant_message")):
         return {}
-    reason = _block_reason(session, cfg)
+    reason = _block_reason(session, cfg, payload)
     if reason is None:
         return {}
     turn["continuations_in_turn"] += 1
