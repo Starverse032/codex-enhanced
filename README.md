@@ -225,6 +225,12 @@ python plugins/codex-enhanced/scripts/ce_cli.py prune --days 14
 - **模型能力边界**：插件无法改写模型权重、系统提示词或强制控制回复文风；CE 通过精简低噪音上下文与确定性门控改善整体工作流表现。
 - **更多文档**：[技术架构](docs/ARCHITECTURE.md) · [表面与生态兼容](docs/COMPATIBILITY.md) · [配置参考](docs/CONFIGURATION.md) · [调研记录](docs/RESEARCH.md) · [更新日志](CHANGELOG.md)
 
+## Contributors
+
+- **[Starverse032](https://github.com/Starverse032)** — 项目发起人、需求设计与验收统筹
+- **[Codex (OpenAI)](https://github.com/codex)** — 核心运行时、自动化测试套件与独立安全/工程审查
+- **[Gemini (Google / Antigravity)](https://github.com/apps/gemini-code-assist)** — 主 Agent 架构统筹、CLI/诊断/安装器与集成验证
+
 ## License
 
 [MIT](LICENSE)
