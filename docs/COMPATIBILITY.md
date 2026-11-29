@@ -17,10 +17,10 @@ Verified empirically on Windows (`codex-cli 0.171.0-alpha.13.2`):
 - Hook commands starting with a quoted executable (`"C:\...\python.exe" "C:\...\script.py"`) fail under Windows `cmd.exe /c` quote-stripping rules.
 - CE generates Windows commands starting with `python "<path>\ce_hook.py"` (unquoted `python` verb + quoted script path), which resolves paths containing spaces reliably.
 
-## Antigravity `codex-subagent` Compatibility
+## Antigravity Efficiency (`antigravity-efficiency`) Compatibility
 
-When Codex runs as a worker under Antigravity `codex-subagent` (or another outer orchestrator):
-- CE detects orchestrator markers (`CODEX_SUBAGENT_STATE_DIR`, `CODEX_SUBAGENT_TASK_ID`, `CODEX_SUBAGENT_RUN_DIR`, `CODEX_SUBAGENT_LANE`, or `CODEX_ENHANCED_MODE=delegated_orchestrated`).
+When Codex runs as a worker under [Antigravity Efficiency](https://github.com/Starverse032/antigravity-efficiency) (`antigravity-efficiency`, formerly `codex-subagent`) or another outer orchestrator:
+- CE detects orchestrator markers (`CODEX_SUBAGENT_STATE_DIR`, `CODEX_SUBAGENT_TASK_ID`, `CODEX_SUBAGENT_RUN_DIR`, `CODEX_SUBAGENT_LANE`, `ANTIGRAVITY_EFFICIENCY_STATE_DIR`, `ANTIGRAVITY_EFFICIENCY_TASK_ID`, `ANTIGRAVITY_EFFICIENCY_RUN_DIR`, `ANTIGRAVITY_EFFICIENCY_LANE`, or `CODEX_ENHANCED_MODE=delegated_orchestrated`).
 - `delegatedMaxContinuations` defaults to `0`, preventing CE's `Stop` hook from fighting the outer orchestrator's own continuation/verification loop.
 - Dynamic Context injects a strict scope-boundary reminder so the worker stays within its delegated task and avoids editing unrelated files.
 - `CODEX_ENHANCED_DISABLED=1` completely bypasses CE for any single invocation.

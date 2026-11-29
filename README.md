@@ -197,8 +197,8 @@ python plugins/codex-enhanced/scripts/ce_cli.py prune --days 14
 | **Codex Cloud / ChatGPT Work** | 仅公共目录 | 仅 Skills | 不支持本地命令 Hook | 本地脚本无法部署到云端沙盒 |
 | **IDE 扩展** | 不支持 | 工作区 Skills | 不支持 | IDE 扩展不加载 Codex 插件 |
 
-### 与 Antigravity `codex-subagent` 协作
-- 当 Codex 作为 `codex-subagent` 的子 Agent 运行时（检测到 `CODEX_SUBAGENT_STATE_DIR`、`CODEX_SUBAGENT_TASK_ID` 等环境变量），CE 自动进入 `delegated_orchestrated` 模式：
+### 与 Antigravity Efficiency 协作
+- 当 Codex 作为 [Antigravity Efficiency](https://github.com/Starverse032/antigravity-efficiency)（`antigravity-efficiency`，原 `codex-subagent`）的子 Agent 运行时（检测到 `CODEX_SUBAGENT_*` 或 `ANTIGRAVITY_EFFICIENCY_*` 等环境变量），CE 自动进入 `delegated_orchestrated` 模式：
   - 将 `delegatedMaxContinuations` 设为 `0`，由外层主 Agent 统筹全局拆解与最终验收；
   - 在上下文中注入严格的任务边界约束，防止子 Agent 越界修改无关文件；
   - 如需在单次运行中完全旁路 CE，可设置环境变量 `CODEX_ENHANCED_DISABLED=1`。

@@ -10,6 +10,8 @@ MODES = {"interactive", "delegated_orchestrated", "delegated_exec"}
 _MARKERS = (
     "CODEX_SUBAGENT_STATE_DIR", "CODEX_SUBAGENT_TASK_ID",
     "CODEX_SUBAGENT_RUN_DIR", "CODEX_SUBAGENT_LANE",
+    "ANTIGRAVITY_EFFICIENCY_STATE_DIR", "ANTIGRAVITY_EFFICIENCY_TASK_ID",
+    "ANTIGRAVITY_EFFICIENCY_RUN_DIR", "ANTIGRAVITY_EFFICIENCY_LANE",
 )
 _PROMPT_MARKER = re.compile(r"\[CE:delegated\]|\bdelegated_orchestrated\b", re.IGNORECASE)
 

@@ -24,6 +24,8 @@ class SubagentCompatibilityTests(IsolatedCETestCase):
         for marker, value in (
             ("CODEX_SUBAGENT_STATE_DIR", str(self.root / "orchestrator")),
             ("CODEX_SUBAGENT_TASK_ID", "delegated-task-1"),
+            ("ANTIGRAVITY_EFFICIENCY_STATE_DIR", str(self.root / "efficiency-orchestrator")),
+            ("ANTIGRAVITY_EFFICIENCY_TASK_ID", "efficiency-task-1"),
         ):
             with self.subTest(marker=marker), patch.dict(os.environ, {marker: value}):
                 context = detect_execution_context({"permission_mode": "dontAsk"})
