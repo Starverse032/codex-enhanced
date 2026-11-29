@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <linearGradient id="ce-bg" x1="12" y1="10" x2="116" y2="118" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0F766E"/>
+      <stop offset="100%" stop-color="#0A4F4A"/>
+    </linearGradient>
+    <linearGradient id="ce-spark" x1="64" y1="24" x2="64" y2="104" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FBBF24"/>
+      <stop offset="100%" stop-color="#F59E0B"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="112" height="112" rx="28" fill="url(#ce-bg)"/>
+  <rect x="10" y="10" width="108" height="108" rx="26" stroke="#FFFFFF" stroke-opacity="0.16" stroke-width="2"/>
+  <circle cx="64" cy="64" r="34" stroke="#E2E8F0" stroke-opacity="0.32" stroke-width="3"/>
+  <path d="M64 24L73 55L104 64L73 73L64 104L55 73L24 64L55 55Z" fill="url(#ce-spark)"/>
+  <circle cx="64" cy="64" r="7.5" fill="#0A4F4A"/>
+  <circle cx="94" cy="34" r="5" fill="#34D399"/>
+</svg>

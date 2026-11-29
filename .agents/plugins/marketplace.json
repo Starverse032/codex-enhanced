@@ -1,0 +1,20 @@
+{
+  "name": "codex-enhanced-local",
+  "interface": {
+    "displayName": "Codex Enhanced"
+  },
+  "plugins": [
+    {
+      "name": "codex-enhanced",
+      "source": {
+        "source": "local",
+        "path": "./plugins/codex-enhanced"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Developer Tools"
+    }
+  ]
+}

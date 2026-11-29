@@ -1,0 +1,168 @@
+{
+  "description": "Codex Enhanced (CE) lifecycle hooks for intent alignment, execution guard, completion gate, task ledger, and efficiency monitoring.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear|compact|fork",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${PLUGIN_ROOT}/scripts/ce_hook.py\" --source plugin",
+            "commandWindows": "python \"%PLUGIN_ROOT%\\scripts\\ce_hook.py\" --source plugin",
+            "timeout": 5,
+            "additionalContextLimit": 1200
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${PLUGIN_ROOT}/scripts/ce_hook.py\" --source plugin",
+            "commandWindows": "python \"%PLUGIN_ROOT%\\scripts\\ce_hook.py\" --source plugin",
+            "timeout": 5,
+            "additionalContextLimit": 1200
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${PLUGIN_ROOT}/scripts/ce_hook.py\" --source plugin",
+            "commandWindows": "python \"%PLUGIN_ROOT%\\scripts\\ce_hook.py\" --source plugin",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${PLUGIN_ROOT}/scripts/ce_hook.py\" --source plugin",
+            "commandWindows": "python \"%PLUGIN_ROOT%\\scripts\\ce_hook.py\" --source plugin",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PreModelRequest": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${PLUGIN_ROOT}/scripts/ce_hook.py\" --source plugin",
+            "commandWindows": "python \"%PLUGIN_ROOT%\\scripts\\ce_hook.py\" --source plugin",
+            "timeout": 3
+          }
+        ]
+      }
+    ],
+    "PostModelRequest": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${PLUGIN_ROOT}/scripts/ce_hook.py\" --source plugin",
+            "commandWindows": "python \"%PLUGIN_ROOT%\\scripts\\ce_hook.py\" --source plugin",
+            "timeout": 3
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${PLUGIN_ROOT}/scripts/ce_hook.py\" --source plugin",
+            "commandWindows": "python \"%PLUGIN_ROOT%\\scripts\\ce_hook.py\" --source plugin",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${PLUGIN_ROOT}/scripts/ce_hook.py\" --source plugin",
+            "commandWindows": "python \"%PLUGIN_ROOT%\\scripts\\ce_hook.py\" --source plugin",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PreCompact": [
+      {
+        "matcher": "manual|auto",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${PLUGIN_ROOT}/scripts/ce_hook.py\" --source plugin",
+            "commandWindows": "python \"%PLUGIN_ROOT%\\scripts\\ce_hook.py\" --source plugin",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostCompact": [
+      {
+        "matcher": "manual|auto",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${PLUGIN_ROOT}/scripts/ce_hook.py\" --source plugin",
+            "commandWindows": "python \"%PLUGIN_ROOT%\\scripts\\ce_hook.py\" --source plugin",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${PLUGIN_ROOT}/scripts/ce_hook.py\" --source plugin",
+            "commandWindows": "python \"%PLUGIN_ROOT%\\scripts\\ce_hook.py\" --source plugin",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Interrupt": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${PLUGIN_ROOT}/scripts/ce_hook.py\" --source plugin",
+            "commandWindows": "python \"%PLUGIN_ROOT%\\scripts\\ce_hook.py\" --source plugin",
+            "timeout": 2
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${PLUGIN_ROOT}/scripts/ce_hook.py\" --source plugin",
+            "commandWindows": "python \"%PLUGIN_ROOT%\\scripts\\ce_hook.py\" --source plugin",
+            "timeout": 2
+          }
+        ]
+      }
+    ]
+  }
+}

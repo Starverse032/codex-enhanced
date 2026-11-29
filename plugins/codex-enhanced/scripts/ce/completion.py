@@ -1,0 +1,118 @@
+"""Deterministic continuation policy for the Stop hook."""
+from __future__ import annotations
+
+import re
+import time
+from datetime import datetime, timezone
+
+from .ledger import short_text
+from .subagent import ExecutionContext
+
+_USER_BLOCKER = re.compile(
+    r"\b(?:i need (?:you to|your)|(?:can|could|would) you (?:provide|confirm|choose|select|approve|grant)|"
+    r"please (?:provide|confirm|choose|select|approve|grant|sign in|log in|enter)|"
+    r"waiting for (?:you|your|approval)|(?:which|what) (?:option|approach|version|environment) "
+    r"(?:do you (?:want|prefer)|should (?:i|we) (?:use|choose|target))|"
+    r"which (?:one )?should (?:i|we) (?:pick|use|choose)|"
+    r"should (?:i|we) (?:use|choose|pick|target|keep) [^?\n]{1,100}\bor\b[^?\n]*\?|"
+    r"do you (?:want|prefer) (?:me to use )?(?:option )?[^?\n]{1,100}\bor\b[^?\n]*\?)"
+    r"|(?:missing|required|needs?) (?:[^\n.!?]{0,30}\s)?"
+    r"(?:credentials?|api[ -]?keys?|passwords?|permissions?|approvals?)\b"
+    r"|\b(?:credentials?|api[ -]?keys?|passwords?|permissions?|approvals?) "
+    r"(?:are |is )?(?:missing|required|needed)\b"
+    r"|\b(?:i (?:cannot|can't)|unable to) (?:continue|proceed)\b"
+    r"|\b(?:approval required|permission denied|access denied)\b"
+    r"|(?:请|需要|必须|得|等|等待)(?:你|您)?(?:先|手动)?"
+    r"(?:确认|审批|授权|批准|选择|决定|登录|登入|提供|输入)"
+    r"|(?:缺少|缺失|没有|未获得)(?:必要的|所需的)?(?:凭据|密钥|密码|权限|授权|审批)"
+    r"|(?:你|您|请)(?:想|要|选|希望|更倾向)[^\n。！？?]{0,80}(?:还是|或)[^\n。！？?]{0,80}[？?]"
+    r"|(?:你|您)(?:希望我)?(?:用|选|选择)(?:哪一个|哪个|哪种|哪项)"
+    r"|(?:无法|不能)(?:继续|推进)",
+    re.IGNORECASE,
+)
+
+
+def _needs_user(value) -> bool:
+    if not isinstance(value, str):
+        return False
+    prose = re.sub(r"(?ms)^\x60{3}[^\n]*\n.*?^\x60{3}[^\n]*", "", value[:16000])
+    return bool(_USER_BLOCKER.search(prose))
+
+
+def _task_expired(created_at, max_minutes: int) -> bool:
+    try:
+        if isinstance(created_at, str):
+            stamp = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
+            if stamp.tzinfo is None:
+                stamp = stamp.replace(tzinfo=timezone.utc)
+            created_at = stamp.timestamp()
+        return (type(created_at) in (int, float)
+                and time.time() - created_at >= max_minutes * 60)
+    except (ValueError, OSError, OverflowError):
+        return False
+
+
+def _block_reason(session: dict, cfg: dict) -> str | None:
+    completion = cfg["completion"]
+    task, turn = session["task"], session["turn_state"]
+    if (cfg["modules"]["taskLedger"] and completion["blockOnPendingTaskLedger"]
+            and task["status"] == "active"):
+        if task["pending_items"]:
+            item = short_text(task["pending_items"][0], 220)
+            return f"Address this pending task item and update the ledger: {item}"
+        if task["acceptance_criteria"] and not any(
+            isinstance(check, dict) and check.get("passed") is True
+            for check in task["verifications"]
+        ):
+            criterion = short_text(task["acceptance_criteria"][0], 220)
+            return f"Verify the task acceptance criteria and record the result. Start with: {criterion}"
+    if completion["blockOnUnfinishedSubagents"] and any(
+        agent["status"] == "running" for agent in session["subagents"].values()
+    ):
+        return "Collect the running subagents' results and integrate the findings before stopping."
+    if turn["edits_in_turn"] > 0:
+        passed = turn["last_verification_passed"]
+        if completion["blockOnFailingVerification"] and passed is False:
+            check = short_text(turn["last_verification_summary"], 180)
+            reason = "Fix the failing verification and rerun the relevant check."
+            return f"{reason} Latest result: {check}" if check else reason
+        if completion["requireVerificationAfterEdits"] and passed is None:
+            return "Run a relevant verification for the latest edits and record the result."
+    return None
+
+
+def evaluate_stop(payload: dict, session: dict, cfg: dict, exec_ctx: ExecutionContext) -> dict:
+    if exec_ctx.disabled or not cfg["modules"]["completionGate"] or cfg["preset"] == "light":
+        return {}
+    task, turn = session["task"], session["turn_state"]
+    if (turn["interrupted"] or task["status"] in {"completed", "cancelled", "paused", "failed"}
+            or task["blockers"] or turn["last_model_status"] in {"failed", "cancelled"}
+            or session["native_goal_active"]):
+        return {}
+    limits = cfg["limits"]
+    if exec_ctx.is_orchestrated:
+        cap = limits["delegatedMaxContinuations"]
+    elif exec_ctx.mode == "delegated_exec":
+        cap = limits["delegatedExecMaxContinuations"]
+    else:
+        cap = limits["maxContinuations"]
+    if (turn["continuations_in_turn"] >= cap or
+            turn["consecutive_failures"] >= limits["maxConsecutiveFailures"] or
+            _task_expired(task["created_at"], limits["maxTaskMinutes"])):
+        return {}
+    metrics = session["metrics"]
+    snapshot = [metrics["tool_calls"], turn["edits_in_turn"], len(task["completed_items"])]
+    previous = turn["last_progress_snapshot"]
+    if (payload.get("stop_hook_active") is True and
+            isinstance(previous, (list, tuple)) and list(previous) == snapshot):
+        return {}
+    if _needs_user(payload.get("last_assistant_message")):
+        return {}
+    reason = _block_reason(session, cfg)
+    if reason is None:
+        return {}
+    turn["continuations_in_turn"] += 1
+    turn["total_continuations"] += 1
+    metrics["continuations"] += 1
+    turn["last_progress_snapshot"] = snapshot
+    return {"decision": "block", "reason": reason}
