@@ -21,7 +21,9 @@ _READ_COMMANDS = {
     "pwd", "get-location", "wc", "less", "more", "stat", "find",
 }
 _VERIFY_COMMANDS = {"pytest", "unittest", "ruff", "mypy", "tsc", "pyright",
-                    "build_dist", "compileall", "ctest", "tox", "nox"}
+                    "build_dist", "compileall", "py_compile", "ctest", "tox", "nox",
+                    "get-filehash", "sha256sum", "shasum"}
+_DOC_EXTENSIONS = {".md", ".markdown", ".txt", ".rst", ".adoc", ".csv", ".tsv", ".log"}
 _VERIFY_SUBCOMMANDS = {
     "npm": {"test", "build"}, "pnpm": {"test", "build", "lint", "typecheck"},
     "yarn": {"test", "build", "lint", "typecheck"}, "cargo": {"test", "check", "build", "clippy"},
@@ -91,6 +93,10 @@ def _verify_label(words: list[str]) -> str:
             return _verify_label(args[1:])
         if args and _executable(args[0]) == "build_dist":
             return "build_dist"
+    if name == "node" and any(arg in {"-c", "--check"} for arg in args):
+        return "node --check"
+    if name == "certutil" and any(arg.casefold() == "-hashfile" for arg in args):
+        return "certutil -hashfile"
     if name in _VERIFY_COMMANDS:
         return name
     if name in {"npm", "pnpm", "yarn"} and args[:1] == ["run"]:
@@ -272,6 +278,12 @@ def handle_pre_tool_use(payload: dict, session: dict, cfg: dict) -> dict:
     return {}
 
 
+def _is_doc_only_edit(files: tuple[str, ...]) -> bool:
+    if not files:
+        return False
+    return all(posixpath.splitext(ntpath.basename(path).casefold())[1] in _DOC_EXTENSIONS for path in files)
+
+
 def handle_post_tool_use(payload: dict, session: dict, cfg: dict, *, failed: bool | None = None) -> dict:
     call = _classify(payload)
     if failed is None:
@@ -288,17 +300,24 @@ def handle_post_tool_use(payload: dict, session: dict, cfg: dict, *, failed: boo
     turn["consecutive_failures"] = turn["consecutive_failures"] + 1 if failed else 0
     if call.kind == "edit" and not failed:
         turn["edits_in_turn"] += 1
-        turn["unverified_edits"] += 1
-        turn["last_verification_passed"] = None
-        turn["last_verification_summary"] = ""
+        turn["commands_after_last_edit"] = 0
+        turn["verification_prompted_at_edits"] = None
+        if not _is_doc_only_edit(call.files):
+            turn["code_edits_in_turn"] = turn.get("code_edits_in_turn", 0) + 1
+            turn["unverified_edits"] += 1
+            turn["last_verification_passed"] = None
+            turn["last_verification_summary"] = ""
         for key in ("fail_streaks", "read_counts", "poll_counts"):
             state[key].clear()
         paths = [short_text(path, 1000) for path in call.files]
         task["modified_files"] = list(dict.fromkeys(task["modified_files"] + paths))[-100:]
         if task["status"] == "active":
             task["updated_at"] = time.time()
-    if call.kind == "verification":
+    elif call.kind == "verification":
         record_verification(session, not failed, f"{call.label}: {'failed' if failed else 'passed'}")
+    elif not failed and str(payload.get("tool_name") or "").casefold().rsplit("__", 1)[-1] in _SHELL_TOOLS:
+        if call.kind == "generic":
+            turn["commands_after_last_edit"] = turn.get("commands_after_last_edit", 0) + 1
     if failed and enabled:
         if call.kind == "verification":
             return _nudge(session, "Verification failed. Inspect the first failing check, "

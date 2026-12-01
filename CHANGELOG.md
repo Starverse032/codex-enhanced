@@ -2,6 +2,14 @@
 
 All notable changes to Codex Enhanced (CE) are documented here.
 
+## [1.0.2] - 2026-12-01
+
+### Fixed
+- Prevented `Completion Gate` from repeatedly asking `"Run a relevant verification..."` on non-test tasks (e.g., PowerShell/Node ops scripts, hash checks, and documentation edits):
+  - Doc-only edits (`.md`, `.txt`, `.rst`, `.adoc`, `.csv`, `.tsv`, `.log`) no longer require test runs.
+  - Added recognition for hash/syntax verification commands (`Get-FileHash`, `sha256sum`, `shasum`, `certutil -hashfile`, `py_compile`, `node --check`).
+  - Post-edit non-read shell commands that exit `0` count toward post-edit check coverage, and CE now prompts for verification at most once per edit batch.
+
 ## [1.0.1] - 2026-11-29
 
 ### Changed

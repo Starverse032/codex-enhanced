@@ -57,7 +57,9 @@ def new_task() -> dict:
 
 def new_turn(turn_id: str | None = None, total_continuations: int = 0) -> dict:
     return {
-        "turn_id": turn_id, "edits_in_turn": 0, "unverified_edits": 0,
+        "turn_id": turn_id, "edits_in_turn": 0, "code_edits_in_turn": 0,
+        "unverified_edits": 0, "commands_after_last_edit": 0,
+        "verification_prompted_at_edits": None,
         "last_verification_passed": None, "last_verification_summary": "",
         "last_model_status": None, "last_model_error": "", "interrupted": False,
         "continuations_in_turn": 0, "total_continuations": total_continuations,

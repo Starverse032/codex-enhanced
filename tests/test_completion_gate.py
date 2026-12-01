@@ -193,3 +193,36 @@ class CompletionGateTests(IsolatedCETestCase):
             self.event("Stop", session_id=sid, stop_hook_active=True, last_assistant_message="建议你接下来运行测试。"),
             {},
         )
+
+    def test_verification_never_repeats_for_same_edits_or_doc_only_edits(self):
+        # 1. Doc-only edits should not trigger code verification prompts.
+        sid_doc = "doc-only"
+        self.event("PostToolUse", session_id=sid_doc, tool_name="apply_patch", tool_use_id="doc-1",
+                   tool_input="*** Begin Patch\n*** Add File: outputs/notes.md\n*** End Patch",
+                   tool_response={"success": True})
+        self.assertEqual(self.event("Stop", session_id=sid_doc, last_assistant_message="Wrote notes.md."), {})
+
+        # 2. Code/script edit with zero post-edit commands prompts AT MOST ONCE.
+        sid_once = "verify-once"
+        self.event("PostToolUse", session_id=sid_once, tool_name="apply_patch", tool_use_id="ps-1",
+                   tool_input="*** Begin Patch\n*** Update File: work/backup.ps1\n*** End Patch",
+                   tool_response={"success": True})
+        self.assert_blocked(self.event("Stop", session_id=sid_once, last_assistant_message="Updated backup.ps1."),
+                            "Run a relevant verification")
+        # Even if Codex checks with a read command (not pytest/unittest), do NOT repeat the nag.
+        self.event("PostToolUse", session_id=sid_once, tool_name="exec_command", tool_use_id="read-check",
+                   tool_input={"cmd": "Test-Path D:\\backup"}, tool_response={"exit_code": 0})
+        self.assertEqual(
+            self.event("Stop", session_id=sid_once, stop_hook_active=True,
+                       last_assistant_message="Verified backup directory and SHA-256."),
+            {},
+        )
+
+        # 3. Running a post-edit script or Get-FileHash check satisfies verification immediately.
+        sid_cmd = "post-edit-cmd"
+        self.event("PostToolUse", session_id=sid_cmd, tool_name="apply_patch", tool_use_id="mjs-1",
+                   tool_input="*** Begin Patch\n*** Update File: work/stage.mjs\n*** End Patch",
+                   tool_response={"success": True})
+        self.event("PostToolUse", session_id=sid_cmd, tool_name="exec_command", tool_use_id="run-mjs",
+                   tool_input={"cmd": "node work/stage.mjs"}, tool_response={"exit_code": 0})
+        self.assertEqual(self.event("Stop", session_id=sid_cmd, last_assistant_message="Backup completed."), {})

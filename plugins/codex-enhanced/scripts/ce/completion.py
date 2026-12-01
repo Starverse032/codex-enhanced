@@ -96,8 +96,13 @@ def _block_reason(session: dict, cfg: dict, payload: dict) -> str | None:
             check = short_text(turn["last_verification_summary"], 180)
             reason = "Fix the failing verification and rerun the relevant check."
             return f"{reason} Latest result: {check}" if check else reason
-        if completion["requireVerificationAfterEdits"] and passed is None:
-            return "Run a relevant verification for the latest edits and record the result."
+        code_edits = turn.get("code_edits_in_turn", turn["edits_in_turn"])
+        already_prompted = turn.get("verification_prompted_at_edits") == turn["edits_in_turn"]
+        ran_post_edit_cmd = turn.get("commands_after_last_edit", 0) > 0
+        if (completion["requireVerificationAfterEdits"] and passed is None
+                and code_edits > 0 and not already_prompted and not ran_post_edit_cmd):
+            turn["verification_prompted_at_edits"] = turn["edits_in_turn"]
+            return "Run a relevant verification or check for the latest edits and confirm the result."
     if completion.get("blockOnExplicitPartialProgress", False) and (
         turn["edits_in_turn"] > 0 or session["metrics"]["tool_calls"] >= 2
     ):
