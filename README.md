@@ -2,235 +2,84 @@
   <img src="plugins/codex-enhanced/assets/icon.svg" alt="Codex Enhanced" width="96" height="96">
 </p>
 
-<h1 align="center">Codex Enhanced (CE)</h1>
+# Codex Enhanced · 2.0.0-preview.2
 
-<p align="center">
-  <strong>面向 OpenAI Codex 的原生增强插件：提升自主性、意图对齐、执行稳定性与端到端交付完整性</strong>
-</p>
+**默认只观察，不催测试。** CE 的本地 Hook 记录任务、工作范围、验收证据和宿主上报的用量。观察模式每次返回空对象，不添加提示、不改写或拦截命令、不发起测试、模型调用或续跑。原生权限、GPT 自选的检查和项目 CI 均不变；CE 不能承诺模型自行做多少测试或固定节省多少额度。本版本是预发布版，不替代稳定版。安装包和校验值见 [Releases](https://github.com/Starverse032/codex-enhanced/releases)。
 
----
+## 安装与诊断
 
-**Codex Enhanced (CE)** 是一个严格遵循 Codex 官方插件与生命周期 Hook 规范构建的原生增强插件（Native Codex Plugin）。它完全使用 Python 3.10+ 标准库实现，**不依赖额外 API Key、不引入额外 LLM 调用、不运行后台守护进程**，也不会修改你现有的全局 `AGENTS.md` 或其他插件。
+要求 Python 3.10+，不需要额外依赖或后台服务。在解压目录先预览：
 
-## 一、为什么需要 Codex Enhanced？
+    python plugins/codex-enhanced/scripts/ce_cli.py install --register-user-hooks --dry-run
+    python plugins/codex-enhanced/scripts/ce_cli.py doctor --project /path/to/project --json
 
-在实际工程使用中，Codex 常遇到以下几类典型问题，CE 通过轻量的确定性 Hook 与状态机逐一改善：
+只选单个项目时，用 --register-project-hooks /path/to/project 代替用户级注册。也可加 --codex-home /path/to/preview-home，在另一个 Codex HOME 试装；Codex 本身也要使用该 HOME。确认范围再去掉 --dry-run，并在 Codex CLI 的 /hooks 或 Desktop **Settings > Hooks** 审核信任新的 Hook。CE 不会替你授信。
 
-| 常见痛点 | CE 解决方案 | 核心模块 |
-|---|---|---|
-| 机械理解字面指令，遗漏隐含依赖、配置、测试与集成 | 对复杂工程任务注入简明的意图与交付引导；简单问答保持 **0 字节静默放行**，不打扰原生体验 | **Intent Engine** (`context.py`) |
-| 过度防御、冗余限定、无意义转折、频繁追问低风险细节 | 按任务类型动态补充简洁、直接、自主决策的行为提醒，并自动检查全局 `AGENTS.md` 避免重复 | **Dynamic Context** (`context.py`) |
-| 任务尚未完成（还有待办、子 Agent 未回收或测试仍失败）就提前结束 | 在 `Stop` 阶段基于**确定性证据**推动继续执行；绝不因自然语言中的“建议 / 下一步 / 如果需要”误触发 | **Completion Gate** (`completion.py`) |
-| 重复执行同一失败命令、无意义重复读文件、无效轮询 | 对工具调用做规范化指纹识别，连续失败先提示再拦截；文件编辑（`apply_patch`/`Edit`/`Write`）自动清零计数，不误伤正常“修改→重测”循环 | **Execution Guard** (`guard.py`) |
-| 长任务上下文压缩（`compact`）或会话恢复后遗忘原始目标 | 按会话隔离保存轻量任务账本（目标、验收标准、待办、决策、验证结果），在 `compact`/`resume`/`fork` 时自动重注 Goal Anchor | **Task Ledger** (`ledger.py`) |
-| 缺乏请求次数、官方 Token 用量与 Hook 耗时可观测性 | 本地记录模型请求数、失败/取消、官方上报 `token_usage`、工具调用与 Hook 耗时（不臆测订阅额度或账单） | **Efficiency Monitor** (`monitor.py`) |
-| 与外部编排器（如 Antigravity `codex-subagent`）或原生 `/goal` 冲突 | 自动检测编排环境变量与原生 `goals_1.sqlite` / `/goal`，自动让渡控制权并限制委派边界，防止双重续跑 | **Subagent & Goal Compat** (`subagent.py`, `goals.py`) |
+## 观察模式与旧版兼容
 
----
+    python plugins/codex-enhanced/scripts/ce_cli.py config show
 
-## 二、插件架构与工作原理
+mode: observer 表示不执行模型干预。原有模块配置保留；它们的 true、切换 light/balanced/persistent，都不表示同意开启干预。只有你明确希望恢复所选的旧版提示、拦截或续跑时才运行：
 
-```text
-Codex Runtime (Desktop / CLI / codex exec)
-  │
-  ├─► Lifecycle Hooks (ce_hook.py) ── 13 个官方事件，严格遵守事件输出 Schema 与 fail-open 原则
-  │     ├─► hooks.py        事件路由、输出字段裁剪、并发重复事件去重
-  │     ├─► subagent.py     Antigravity codex-subagent / codex exec 委派环境识别
-  │     ├─► goals.py        原生 /goal 命令跟踪与 goals_1.sqlite 只读状态探测
-  │     ├─► context.py      Intent Engine & Dynamic Context（简单问答静默放行）
-  │     ├─► guard.py        Execution Guard（重复失败拦截、编辑自动清零、轮询/重复读提示）
-  │     ├─► completion.py   Completion Gate（保守多因子 Stop 决策器）
-  │     ├─► monitor.py      Efficiency Monitor（本地请求、Token 与耗时统计）
-  │     └─► ledger.py       Task Ledger（SQLite 互斥锁 + 原子写入 + 凭据脱敏 + 过期清理）
-  │
-  ├─► Management CLI (ce_cli.py) ── task / config / stats / doctor / prune / install / uninstall
-  │
-  └─► Lightweight Skills (skills/)
-        ├─► ce-setup        初始化引导与 Hook 信任配置
-        ├─► ce-deliver      复杂任务的端到端交付与账本跟踪（不与 Superpowers 重复）
-        ├─► ce-recover      压缩恢复、中断恢复与失败循环排障
-        └─► ce-doctor       插件健康检查、冲突排查与效率统计
-```
+    python plugins/codex-enhanced/scripts/ce_cli.py config set modules.modelIntervention true
 
-### Completion Gate 安全边界（何时继续 / 何时放行）
-- **始终放行（不强行继续）**：`light` 预设或模块关闭、用户触发 `Interrupt`、任务状态为 `completed`/`cancelled`/`paused`/`failed`、存在 `blockers`、模型请求失败或取消、原生 `/goal` 激活、处于外部编排模式（`delegatedMaxContinuations = 0`）、`stop_hook_active` 且无新进展（防死循环）、达到最大续跑次数上限、或模型明确向用户提出缺失凭据/必须人工决策的问题。
-- **仅在以下确定性条件下推动继续**：
-  1. 已登记的活跃 Task Ledger 仍有 `pending_items` 或未通过的 `acceptance_criteria`；
-  2. 本会话已启动但尚未结束的原生子 Agent；
-  3. 本轮已编辑文件且最近一次验证结果为失败（`last_verification_passed is False`）；
-  4. 开启了 `requireVerificationAfterEdits`（`persistent` 预设默认开启）且本轮已编辑代码但尚未运行任何验证。
+设为 false 回到观察，不必为了观察重置所有偏好。CODEX_ENHANCED_DISABLED=1 则让该次运行连 CE 的记录也停用。
 
----
+本预览不注册自动发现的 CE 技能，不设置安装 onboarding skill。四份流程放在 plugins/codex-enhanced/manual-skills/，默认仅供阅读。需要它们时可自己安装到选定的原生技能目录后显式调用，随附元数据也禁用隐式调用。其他插件或手工 Skills 由它们自己的配置决定。
 
-## 三、详细安装指南
+想保留默认 balanced 配置的旧版续跑，但不希望 CE 只因改了代码就催一次验收，可在明确开启 Legacy 后运行：
 
-### 前置要求
-- **Codex**：Codex Desktop（Windows / macOS / Linux）或 Codex CLI（已在 `codex-cli 0.171.0-alpha.13.2` 与 Windows `OpenAI.Codex 26.1120.6357.0` 实测）。
-- **Python**：Python 3.10 或更高版本（已在 Python 3.15.0 / 3.10.11 验证，零第三方依赖）。
-- **开启 Hooks**：确保 `~/.codex/config.toml` 中包含（默认开启）：
-  ```toml
-  [features]
-  hooks = true
-  ```
+    python plugins/codex-enhanced/scripts/ce_cli.py config set completion.requireVerificationAfterEdits false
 
-### 方式一：从 GitHub Release 下载安装（推荐）
+它只关闭“改动后应做检查”这项通用提醒，不会取消已登记的验收项、已知失败、原生审批或 CI。Legacy 续跑仍可能使用 Stop Hook 的说明；若完全不要 CE 影响模型，保持 Observer。
 
-1. 前往本仓库 [Releases 页面](https://github.com/Starverse032/codex-enhanced/releases) 下载 `codex-enhanced-1.0.0.zip`（建议同步核对 `codex-enhanced-1.0.0.zip.sha256`）。
-2. 解压到本地目录（例如 `C:\Tools\codex-enhanced` 或 `~/codex-enhanced`）。
-3. 在解压后的根目录运行安装脚本：
+## 先看结果，再缩小检查范围
 
-**Windows (PowerShell):**
-```powershell
-.\scripts\install.ps1 -RegisterUserHooks
-```
+    python plugins/codex-enhanced/scripts/ce_cli.py task report --session-id SID --brief
 
-**macOS / Linux (Bash):**
-```bash
-chmod +x scripts/install.sh
-./scripts/install.sh --register-user-hooks
-```
+这条命令只读取本地台账，返回任务目标、证据覆盖情况和**一条**建议，不替你执行，也不会塞进模型上下文。第一次使用，按下节示例先登记任务，把最能代表用户体验的结果列在第一项。比如“更新后能打开原项目”，比“十个模块都跑一遍”更适合做第一道检查。
 
-### 方式二：从源码仓库安装
+| 看到的证据 | 简报建议 |
+|---|---|
+| 没有可用结果 | `check_outcome`：先检查最前面的未覆盖结果，只挑一个成本低、能区分成功和失败的场景。 |
+| 已知检查或验收项失败 | `isolate_failure`：只查失败路径中的一个边界；其他测试通过，不算修好它。 |
+| 只有终端文字，没拿到完成状态 | `inspect_result`：先看同一次运行的真实结果，不盲目再跑。 |
+| 有已通过的运行，但没有绑定验收项 | `review_existing`：先确认已有结果究竟覆盖了什么，不会自动把未验项目涂绿。 |
+| 全部验收项都有当前证据 | `no_new_check`：不额外建议重跑。人工登记与工具结果分开计数，不代表发布门禁已通过。 |
 
-```bash
-git clone https://github.com/Starverse032/codex-enhanced.git
-cd codex-enhanced
-```
+简报只用当前会话、任务、工作区和已观察到的代码修订；只保留台账最近 100 条记录。暂停、取消、完成或有阻塞的任务不建议继续测试。旧记录没有工作区标识时，仍可看完整报告，不用于简报结论。宿主未观察到的修改不会自动让证据过期；切换到不同目标请重新 `task set`。它不是项目依赖分析器，不猜改动影响范围，也不保证 GPT 自行选择更少的测试。
 
-先预览安装操作（不修改任何文件）：
-```bash
-python plugins/codex-enhanced/scripts/ce_cli.py install --register-user-hooks --dry-run
-```
+## 查看验收证据
 
-确认无误后执行安装：
-- Windows: `.\scripts\install.ps1 -RegisterUserHooks`
-- macOS / Linux: `./scripts/install.sh --register-user-hooks`
+    python plugins/codex-enhanced/scripts/ce_cli.py task set --session-id SID --goal "Build release" --criteria "Unit tests pass" --criteria "Windows smoke tested"
+    python plugins/codex-enhanced/scripts/ce_cli.py task report --session-id SID
+    python plugins/codex-enhanced/scripts/ce_cli.py task verify --session-id SID --criterion ID --passed true --summary "Ran the target unit tests"
+    python plugins/codex-enhanced/scripts/ce_cli.py stats --all
 
-### 方式三：仅对单个项目启用（Project-Scoped）
+将 SID 和 ID 换成实际会话与报告中的条目；一份证据覆盖多项时可重复传 --criterion。逐项的结论与最近工具观察分开显示；手工登记不是机器独立运行。仅有终端文本、取消、超时、过期或未绑定的证据不会把当前验收标绿。真实失败记在报告里，但不触发观察模式续跑。外部变更不一定可观察；统计不等于计费。
 
-如果你只希望在特定仓库启用 CE 的 Hooks（写入 `<项目目录>/.codex/hooks.json`）：
+## 从旧版本升级
 
-```powershell
-# Windows
-.\scripts\install.ps1 -RegisterProjectHooks "C:\path\to\your-project"
-```
-```bash
-# macOS / Linux
-./scripts/install.sh --register-project-hooks /path/to/your-project
-```
+    python plugins/codex-enhanced/scripts/ce_cli.py upgrade --register-user-hooks --dry-run
+    python plugins/codex-enhanced/scripts/ce_cli.py upgrade --register-project-hooks /path/to/project --dry-run
 
-> **为什么需要 `--register-user-hooks` 桥接？**
-> 在实测 `codex-cli 0.171.0-alpha.13.2` 时，`codex features list` 显示 `plugin_hooks` 为 `removed false`，`codex exec` 不会自动触发插件内置的 `hooks/hooks.json`。因此安装器会：
-> 1. 通过官方 `codex plugin marketplace add` 与 `codex plugin add` 安装插件（让 Skills 与清单生效）；
-> 2. 安全合并 CE 的 Hook 到 `$CODEX_HOME/hooks.json`（先生成带时间戳的 `.bak` 备份，完整保留 ClawdPet 等已有 Hook）；
-> 3. 运行时具备事件去重机制，未来 Codex 原生启用插件 Hook 时也不会重复执行。
+CE 对旧技能缓存只读审计，不主动删旧文件。原生 Codex 安装可能替换或修剪其版本缓存；回滚用的旧包请另存。发现未知、修改过或链接的旧 CE 技能时，先检查和备份或改用隔离 HOME；预览不替你直接更新这些缓存。
 
-### 第四步：审核并信任 Hooks（必需）
+如果新预览与旧版位于不同的源码目录，Codex 可能提示同名 marketplace 已从其他来源登记。先完成上面的 dry-run；若发现保留/需检查的文件，先备份或用隔离 HOME。确认后，由你在**同一个目标 CODEX_HOME** 显式移除 CE 自己的旧市场登记，再从干净的新预览目录安装（不要覆盖解压旧源码）：
 
-Codex 出于安全机制，所有非托管本地 Hook 必须经用户显式信任后才会执行：
-- **Codex CLI**：启动 `codex`，输入 `/hooks`，审核并信任 `codex-enhanced`（`ce_hook.py`）条目。
-- **Codex Desktop**：在输入框旁点击 **Review hooks**，或打开 **Settings > Hooks** 审核启用。
+    codex plugin marketplace remove codex-enhanced-local
+    python plugins/codex-enhanced/scripts/ce_cli.py install --register-user-hooks
 
-### 第五步：验证安装
+只用了项目 bridge 的安装请改用相应的 --register-project-hooks，不用为了升级扩大为用户级。
 
-```bash
-python plugins/codex-enhanced/scripts/ce_cli.py doctor
-```
-正常输出应显示 `manifest`、`plugin_hooks_file`、`skills`、`config`、`data_dir`、`codex_cli`、`codex_hooks_feature`、`codex_plugin_registration`、`user_hooks_bridge` 与 `hook_errors` 均为 `PASS`（`0 logged errors`）。
+逐个重注册以前使用的用户及项目 bridge，重启 Codex，再审核信任。doctor 会指出在所选配置中识别到的旧版桥接。PASS 仅指配置存在，不代表 Hook 已受信任或运行；其他工程不在检查范围内。卸载前可以先运行 ce_cli.py uninstall --dry-run；旧项目桥接须逐个指定 --unregister-project-hooks。
 
----
-
-## 四、使用、预设与配置
-
-### 预设模式
-
-CE 内置三种预设，默认 `balanced`：
-
-| 预设 | `completionGate` | `taskLedger` | 交互最大自动继续次数 | 编辑后强制验证 | 拦截重复失败 |
-|---|---|---|---|---|---|
-| `light` | `false` | `false` | `0` | `false` | `false` |
-| `balanced`（默认） | `true` | `true` | `3` | `true` | `true` |
-| `persistent` | `true` | `true` | `5` | `true` | `true` |
-
-```bash
-# 切换预设
-python plugins/codex-enhanced/scripts/ce_cli.py config preset persistent
-
-# 独立开关单个模块或修改限制
-python plugins/codex-enhanced/scripts/ce_cli.py config set modules.completionGate false
-python plugins/codex-enhanced/scripts/ce_cli.py config set limits.maxContinuations 3
-
-# 恢复默认配置
-python plugins/codex-enhanced/scripts/ce_cli.py config reset
-```
-
-### 常用管理命令
-
-```bash
-# 查看当前安装状态与环境诊断
-python plugins/codex-enhanced/scripts/ce_cli.py status
-python plugins/codex-enhanced/scripts/ce_cli.py doctor --json
-
-# 查看效率与 Token 统计
-python plugins/codex-enhanced/scripts/ce_cli.py stats --all
-
-# 手动登记或管理复杂任务的 Task Ledger（也可由模型通过 ce-deliver skill 自动操作）
-python plugins/codex-enhanced/scripts/ce_cli.py task set --session-id <sid> --goal "完成模块改造" --criteria "单测全部通过" --pending "更新配置"
-python plugins/codex-enhanced/scripts/ce_cli.py task status --session-id <sid>
-python plugins/codex-enhanced/scripts/ce_cli.py task complete --session-id <sid>
-
-# 清理过期会话数据（默认保留 14 天）
-python plugins/codex-enhanced/scripts/ce_cli.py prune --days 14
-```
-
----
-
-## 五、生态兼容与表面支持
-
-### 支持矩阵
-
-| Codex 表面 | 插件发现 | Skills | Lifecycle Hooks | 说明 |
-|---|---|---|---|---|
-| **Codex Desktop**（Windows / macOS / Linux） | 支持 | 支持 | 支持 | 需在 **Settings > Hooks** 审核信任 |
-| **Codex CLI**（`codex`） | 支持 | 支持 | 支持 | 需在 `/hooks` 审核信任 |
-| **非交互执行**（`codex exec`） | 支持 | 支持 | 支持 | 自动进入 `delegated_exec`（保守续跑上限 `1`） |
-| **Codex Cloud / ChatGPT Work** | 仅公共目录 | 仅 Skills | 不支持本地命令 Hook | 本地脚本无法部署到云端沙盒 |
-| **IDE 扩展** | 不支持 | 工作区 Skills | 不支持 | IDE 扩展不加载 Codex 插件 |
-
-### 与 Antigravity Efficiency 协作
-- 当 Codex 作为 [Antigravity Efficiency](https://github.com/Starverse032/antigravity-efficiency)（`antigravity-efficiency`，原 `codex-subagent`）的子 Agent 运行时（检测到 `CODEX_SUBAGENT_*` 或 `ANTIGRAVITY_EFFICIENCY_*` 等环境变量），CE 自动进入 `delegated_orchestrated` 模式：
-  - 将 `delegatedMaxContinuations` 设为 `0`，由外层主 Agent 统筹全局拆解与最终验收；
-  - 在上下文中注入严格的任务边界约束，防止子 Agent 越界修改无关文件；
-  - 如需在单次运行中完全旁路 CE，可设置环境变量 `CODEX_ENHANCED_DISABLED=1`。
-
----
-
-## 六、升级、禁用与卸载
-
-- **升级**：拉取最新源码或下载新版本 Release ZIP 后，重新运行安装脚本（`.\scripts\install.ps1 -RegisterUserHooks` 或 `./scripts/install.sh --register-user-hooks`），并在 `/hooks` 中重新信任更新后的 Hook 哈希。
-- **临时禁用**：切换为轻量模式或关闭特定模块（`ce_cli.py config set modules.completionGate false`），或在单次进程中设置 `CODEX_ENHANCED_DISABLED=1`。
-- **彻底卸载**：
-  ```powershell
-  .\scripts\install.ps1 -Uninstall
-  # 如注册过项目级 Hook：
-  .\scripts\install.ps1 -Uninstall -UnregisterProjectHooks "C:\path\to\your-project"
-  ```
-  卸载器仅移除 CE 插件、Marketplace 与 CE 自身添加的 Hook 条目，完整保留你的其他 Hook（如 ClawdPet）、`AGENTS.md` 与其他插件。
-
----
-
-## 七、已知局限与故障排查
-
-- **Hook 未触发**：运行 `ce_cli.py doctor` 检查 `codex_hooks_feature` 是否开启、`user_hooks_bridge` 是否已注册，并确认已在 `/hooks` 或 **Settings > Hooks** 中点击信任。
-- **模型能力边界**：插件无法改写模型权重、系统提示词或强制控制回复文风；CE 通过精简低噪音上下文与确定性门控改善整体工作流表现。
-- **更多文档**：[技术架构](docs/ARCHITECTURE.md) · [表面与生态兼容](docs/COMPATIBILITY.md) · [配置参考](docs/CONFIGURATION.md) · [调研记录](docs/RESEARCH.md) · [更新日志](CHANGELOG.md)
+[配置](docs/CONFIGURATION.md) · [架构](docs/ARCHITECTURE.md) · [兼容性](docs/COMPATIBILITY.md) · [更新日志](CHANGELOG.md)
 
 ## Contributors
 
-- **[Starverse032](https://github.com/Starverse032)** — 项目发起人、需求设计与验收统筹
-- **[Codex (OpenAI)](https://github.com/codex)** — 核心运行时、自动化测试套件与独立安全/工程审查
-- **[Gemini (Google / Antigravity)](https://github.com/apps/gemini-code-assist)** — 主 Agent 架构统筹、CLI/诊断/安装器与集成验证
-
-## License
+- [Starverse032](https://github.com/Starverse032) — 项目发起、需求与验收
+- [Codex (OpenAI)](https://github.com/codex) — 实现、自动化测试与审查
+- [Gemini (Google / Antigravity)](https://github.com/apps/gemini-code-assist) — 架构、CLI 与集成验证
 
 [MIT](LICENSE)

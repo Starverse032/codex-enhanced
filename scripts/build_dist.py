@@ -26,9 +26,11 @@ def validate_package() -> str:
     assert (PLUGIN_DIR / "assets" / "composer-icon.png").is_file()
     assert (PLUGIN_DIR / "scripts" / "ce_hook.py").is_file()
     assert (PLUGIN_DIR / "scripts" / "ce_cli.py").is_file()
+    assert not (PLUGIN_DIR / "skills").exists(), "automatic CE skill directory"
+    assert "onboardingSkill" not in manifest.get("extensions", {}).get("com.openai", {}), "automatic CE onboarding"
     for skill in ("ce-setup", "ce-deliver", "ce-recover", "ce-doctor"):
-        assert (PLUGIN_DIR / "skills" / skill / "SKILL.md").is_file(), f"missing skill {skill}"
-        assert (PLUGIN_DIR / "skills" / skill / "agents" / "openai.yaml").is_file(), f"missing openai.yaml for {skill}"
+        assert (PLUGIN_DIR / "manual-skills" / skill / "SKILL.md").is_file(), f"missing skill {skill}"
+        assert (PLUGIN_DIR / "manual-skills" / skill / "agents" / "openai.yaml").is_file(), f"missing openai.yaml for {skill}"
     return f"{name}-{version}"
 
 
@@ -43,6 +45,7 @@ def build_zip() -> Path:
         REPO_ROOT / "LICENSE",
         REPO_ROOT / "CHANGELOG.md",
     ]
+    include_roots.extend(sorted((REPO_ROOT / "docs").glob("*.md")))
     if (REPO_ROOT / "README.md").is_file():
         include_roots.append(REPO_ROOT / "README.md")
 

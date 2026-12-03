@@ -24,6 +24,7 @@ _SECRETS = re.compile(
     re.IGNORECASE,
 )
 _SESSION_JSON = re.compile(r"[0-9a-f]{64}\.json")
+_EVIDENCE_VERSION = 2
 _TASK_LISTS = (
     "acceptance_criteria", "completed_items", "pending_items", "decisions",
     "modified_files", "verifications", "blockers",
@@ -52,6 +53,7 @@ def new_task() -> dict:
     return {
         "task_id": None, "goal": "", **{key: [] for key in _TASK_LISTS},
         "status": "idle", "created_at": None, "updated_at": None,
+        "acceptance_revision": 0, "acceptance_prompt_key": None,
     }
 
 
@@ -59,11 +61,12 @@ def new_turn(turn_id: str | None = None, total_continuations: int = 0) -> dict:
     return {
         "turn_id": turn_id, "edits_in_turn": 0, "code_edits_in_turn": 0,
         "unverified_edits": 0, "commands_after_last_edit": 0,
-        "verification_prompted_at_edits": None,
+        "verification_prompted_at_edits": None, "verification_epoch": 0,
         "last_verification_passed": None, "last_verification_summary": "",
+        "last_verification_version": 0,
         "last_model_status": None, "last_model_error": "", "interrupted": False,
         "continuations_in_turn": 0, "total_continuations": total_continuations,
-        "consecutive_failures": 0, "last_progress_snapshot": None,
+        "consecutive_failures": 0, "last_progress_snapshot": None, "tool_calls_in_turn": 0,
     }
 
 
@@ -147,6 +150,12 @@ def _read_session(path: Path, session_id: str | None = None) -> dict | None:
         if session_id is not None and stored_id != redact_text(session_id):
             raise ValueError("session ID mismatch")
         _fill_missing(state, new_session(stored_id))
+        turn = state["turn_state"]
+        if turn["last_verification_version"] != _EVIDENCE_VERSION:
+            # Older cached booleans are not proof for this runtime. Preserve
+            # the original history below for human review, not for a gate.
+            turn["last_verification_passed"] = None
+            turn["last_verification_summary"] = ""
         return state
     except FileNotFoundError:
         return None
@@ -279,18 +288,165 @@ def is_duplicate_event(session: dict, event_name: str, payload: dict, window_sec
     return False
 
 
-def record_verification(session: dict, passed: bool, summary: str) -> None:
+def _criterion_specs(task: dict) -> list[tuple[str, str]]:
+    """Keep public IDs stable across checklist reorderings and turn changes."""
+    return [
+        ("ac-" + fingerprint((task.get("task_id"), text))[:12], text)
+        for text in task["acceptance_criteria"] if isinstance(text, str) and text
+    ]
+
+
+def _valid_evidence_version(check: dict) -> bool:
+    if check.get("evidence_version") == _EVIDENCE_VERSION:
+        return True
+    # The previous structured CLI required explicit passed + criteria IDs for
+    # bound manual notes. Preserve this as an attestation, never as a tool run.
+    return (check.get("kind") == "manual" and bool(check.get("criterion_ids"))
+            and type(check.get("task_revision")) is int and type(check.get("passed")) is bool)
+
+
+def acceptance_rows(task: dict) -> list[dict]:
+    """Project each criterion from the newest eligible, explicitly bound observation."""
+    revision = task.get("acceptance_revision", 0)
+    current, stale, untrusted = {}, set(), set()
+    for check in reversed(task["verifications"]):
+        if not isinstance(check, dict) or check.get("eligible") is not True:
+            continue
+        bindings = check.get("criterion_ids")
+        if not isinstance(bindings, list):
+            continue
+        for key in bindings:
+            if not isinstance(key, str):
+                continue
+            if not _valid_evidence_version(check):
+                untrusted.add(key)
+            elif check.get("task_revision") == revision:
+                current.setdefault(key, check)
+            else:
+                stale.add(key)
+
+    rows = []
+    for key, text in _criterion_specs(task):
+        check = current.get(key)
+        status = "unknown"
+        evidence = None
+        reason = ("stale_evidence" if key in stale else
+                  "legacy_without_provenance" if key in untrusted else "no_bound_evidence")
+        if check is not None:
+            outcome = check.get("passed")
+            status = "verified" if outcome is True else "failed" if outcome is False else "unknown"
+            reason = "result_unobserved" if status == "unknown" else None
+            evidence = {
+                "source": check.get("kind", "tool"),
+                "summary": check.get("summary", ""),
+                "at": check.get("at"),
+            }
+        rows.append({"id": key, "text": text, "status": status, "reason": reason, "evidence": evidence})
+    return rows
+
+
+def _report_observations(task: dict) -> list[dict]:
+    """Keep recent command and manual observations separate from acceptance."""
+    observations = []
+    revision = task.get("acceptance_revision", 0)
+    for check in task["verifications"][-20:]:
+        if not isinstance(check, dict):
+            continue
+        passed = check.get("passed")
+        reason = None
+        if not _valid_evidence_version(check):
+            reason = "legacy_without_provenance"
+        elif check.get("eligible") is not True:
+            reason = "outside_current_scope"
+        elif check.get("task_revision") != revision:
+            reason = "stale_evidence"
+        elif type(passed) is not bool:
+            reason = "result_unobserved"
+        status = "unknown" if reason else "passed" if passed is True else "failed"
+        observations.append({
+            "status": status, "reason": reason,
+            "source": check.get("kind", "legacy"),
+            "summary": check.get("summary", ""), "at": check.get("at"),
+            "cwd": check.get("cwd"), "revision": check.get("task_revision"),
+        })
+    return observations
+
+
+def _acceptance_report(task: dict) -> dict:
+    rows = acceptance_rows(task)
+    counts = {"verified": 0, "failed": 0, "unknown": 0}
+    for row in rows:
+        counts[row["status"]] += 1
+    return {
+        "schema_version": 1,
+        "task_id": task["task_id"],
+        "status": task["status"],
+        "acceptance_revision": task["acceptance_revision"],
+        "criteria": rows,
+        "counts": counts,
+        "observations": _report_observations(task),
+        "unbound_checks": sum(
+            1 for check in task["verifications"]
+            if isinstance(check, dict) and not check.get("criterion_ids")
+        ),
+    }
+
+
+def workspace_key(session: dict) -> str | None:
+    """Bind brief-report evidence to this host's workspace, without exporting its path."""
+    value = session.get("cwd")
+    if not isinstance(value, str) or not os.path.isabs(value):
+        return None
+    return fingerprint(os.path.normcase(os.path.normpath(value)))
+
+
+def record_verification(session: dict, passed: bool | None, summary: str, *,
+                        agent_id: str | None = None, turn_id: str | None = None,
+                        tool_use_id: str | None = None, cwd: str | None = None,
+                        verification_epoch: int | None = None, kind: str = "tool",
+                        criterion_ids=None, eligible: bool = True, check_key: str | None = None) -> None:
+    """Record an observation; only a current parent result can update its turn."""
+    if passed is not None and type(passed) is not bool:
+        raise ValueError("passed must be boolean or unknown")
     summary = short_text(summary)
     turn = session["turn_state"]
-    turn["last_verification_passed"] = passed
-    turn["last_verification_summary"] = summary
-    if passed:
-        turn["unverified_edits"] = 0
     task = session["task"]
+    is_current = (eligible is True and not agent_id
+                  and (turn_id is None or isinstance(turn_id, str)
+                       and redact_text(turn_id) == turn["turn_id"])
+                  and (verification_epoch is None or type(verification_epoch) is int
+                       and verification_epoch == turn.get("verification_epoch", 0)))
+    bindings = []
+    if criterion_ids:
+        known = {key for key, _ in _criterion_specs(task)}
+        bindings = [key for key in _task_items(criterion_ids) if key in known]
+
+    # A human/agent note cannot replace the outcome of a machine check.
+    if is_current and passed is not None and kind == "tool":
+        turn["last_verification_version"] = _EVIDENCE_VERSION
+        turn["last_verification_passed"] = passed
+        turn["last_verification_summary"] = summary
+        if passed:
+            turn["unverified_edits"] = 0
+
     now = time.time()
-    task["verifications"].append({"passed": passed, "summary": summary, "at": now})
+    check = {
+        "passed": passed, "summary": summary, "at": now, "kind": kind,
+        "evidence_version": _EVIDENCE_VERSION, "workspace_key": workspace_key(session),
+        "criterion_ids": bindings, "eligible": bool(is_current),
+        "task_revision": task.get("acceptance_revision", 0),
+    }
+    if kind == "tool" and check_key is not None:
+        check["check_key"] = check_key
+    for key, val in (("agent_id", agent_id), ("turn_id", turn_id),
+                     ("tool_use_id", tool_use_id), ("cwd", cwd)):
+        if isinstance(val, str) and val:
+            check[key] = short_text(val, 300 if key != "cwd" else 800)
+    if verification_epoch is not None:
+        check["verification_epoch"] = verification_epoch
+    task["verifications"].append(check)
     del task["verifications"][:-100]
-    if task["status"] == "active":
+    if task["status"] == "active" and is_current:
         task["updated_at"] = now
 
 
@@ -304,14 +460,24 @@ def _task_items(value: str | list[str]) -> list[str]:
 def task_command(action: str, session_id: str, *, goal: str | None = None,
                  acceptance_criteria=None, pending_items=None, completed_items=None,
                  decisions=None, modified_files=None, blockers=None, summary: str | None = None,
-                 passed: bool | None = None, cwd: str | None = None, explicit_data_dir=None) -> dict:
+                 passed: bool | None = None, cwd: str | None = None,
+                 criterion_ids=None, explicit_data_dir=None, brief: bool = False) -> dict:
     """Apply an explicit task command and return the resulting task snapshot.
 
     Set starts a fresh task. Update replaces supplied lists and removes completed
     items from pending work. Supplying an empty blockers list clears blockers.
     """
-    if action == "status":
-        return load_session(session_id, explicit_data_dir)["task"]
+    if brief and action != "report":
+        raise ValueError("--brief can only be used with task report")
+    if criterion_ids is not None and action != "verify":
+        raise ValueError("--criterion can only be used with task verify")
+    if action in {"status", "report"}:
+        session = load_session(session_id, explicit_data_dir)
+        if brief:
+            from .focus import focus_report
+            return focus_report(session)
+        task = session["task"]
+        return _acceptance_report(task) if action == "report" else task
     statuses = {"complete": "completed", "pause": "paused", "cancel": "cancelled"}
     if action not in {"set", "update", "verify", "block", "clear", *statuses}:
         raise ValueError("unknown task action")
@@ -347,8 +513,19 @@ def task_command(action: str, session_id: str, *, goal: str | None = None,
         elif action == "verify":
             if passed is not None and type(passed) is not bool:
                 raise ValueError("passed must be boolean")
-            passed = passed is not False
-            record_verification(session, passed, summary or ("Passed" if passed else "Failed"))
+            bindings = None
+            if criterion_ids is not None:
+                bindings = _task_items(criterion_ids)
+                known = {key for key, _ in _criterion_specs(task)}
+                if not bindings or any(key not in known for key in bindings):
+                    raise ValueError("Unknown acceptance criterion; use task report to find its ID")
+                if passed is None:
+                    raise ValueError("A criterion-bound check needs an explicit --passed true or false")
+                if not isinstance(summary, str) or not summary.strip():
+                    raise ValueError("A criterion-bound check needs a --summary describing the evidence")
+            default_summary = {True: "Passed", False: "Failed", None: "Outcome not recorded"}[passed]
+            record_verification(session, passed, summary or default_summary,
+                                kind="manual", criterion_ids=bindings)
         elif action == "block":
             reasons = updates.get("blockers") or _task_items(summary or "")
             if not reasons:

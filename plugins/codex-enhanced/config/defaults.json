@@ -1,6 +1,7 @@
 {
   "preset": "balanced",
   "modules": {
+    "modelIntervention": false,
     "intentEngine": true,
     "dynamicContext": true,
     "completionGate": true,

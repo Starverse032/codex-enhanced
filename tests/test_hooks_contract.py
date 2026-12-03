@@ -3,6 +3,7 @@ from _support import EVENTS, IsolatedCETestCase
 
 class HookContractTests(IsolatedCETestCase):
     def test_all_lifecycle_events_use_event_specific_wire_shapes(self):
+        self.enable_legacy()
         self.task(pending_items=["Check the packaged files"])
         command = {"tool_name": "exec_command", "tool_input": {"cmd": "python -m unittest"}}
         model = {"request_id": "sample-1", "kind": "sampling", "model": "test-model"}
@@ -42,6 +43,7 @@ class HookContractTests(IsolatedCETestCase):
         self.assertEqual(self.session()["metrics"]["hook_calls"], len(EVENTS))
 
     def test_pre_tool_use_nudge_and_deny_use_only_hook_specific_fields(self):
+        self.enable_legacy()
         tool = {"tool_name": "exec_command", "tool_input": {"cmd": "python -m unittest"}}
         for failure in range(3):
             self.event("PostToolUse", **tool, tool_use_id=f"failure-{failure}",
@@ -63,6 +65,7 @@ class HookContractTests(IsolatedCETestCase):
             self.assertTrue({"continue", "stopReason", "suppressOutput"}.isdisjoint(output))
 
     def test_duplicate_event_is_suppressed_without_double_counting(self):
+        self.enable_legacy()
         tool = {
             "tool_name": "exec_command", "tool_input": {"cmd": "python -m unittest"},
             "tool_response": {"exit_code": 1},

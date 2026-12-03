@@ -7,7 +7,7 @@ import re
 import time
 from dataclasses import dataclass
 
-from .ledger import fingerprint, record_verification, short_text
+from .ledger import fingerprint, record_verification, redact_text, short_text
 
 _EDIT_TOOLS = {"apply_patch", "edit", "write", "edit_file", "write_file", "multi_edit"}
 _READ_TOOLS = {"read", "read_file", "read_text_file", "read_multiple_files", "grep",
@@ -30,7 +30,8 @@ _VERIFY_SUBCOMMANDS = {
     "go": {"test", "vet", "build"}, "dotnet": {"test", "build"},
     "make": {"test", "check", "build", "lint"},
 }
-_SHELL_PARTS = re.compile(r"""'(?:[^']|'')*'|"(?:\\.|[^"\\])*"|\\.|\r?\n|&&|\|\||[;|]""")
+_SHELL_PARTS = re.compile(r"""'(?:[^']|'')*'|"(?:\\.|[^"\\])*"|\\.|\r?\n|&&|\|\||[;|]|(?<![<>])&""")
+_SHELL_SEPARATORS = frozenset({";", "&&", "||", "|", "&", "\n", "\r\n"})
 _SHELL_WORDS = re.compile(r"""(?:'(?:[^']|'')*'|"(?:\\.|[^"\\])*"|[^\s'"])+""")
 _PATCH_FILES = re.compile(r"^\*\*\* (?:Add|Update|Delete) File: (.+)$|^\*\*\* Move to: (.+)$", re.M)
 _EXIT_CODE = re.compile(
@@ -50,6 +51,9 @@ class _ToolCall:
     kind: str
     label: str
     files: tuple[str, ...]
+    cwd: str
+    single_command: bool = False
+    script: str = ""
 
 
 def _shell_segments(command: str) -> list[str]:
@@ -57,7 +61,7 @@ def _shell_segments(command: str) -> list[str]:
     start = 0
     for match in _SHELL_PARTS.finditer(command):
         part = match.group()
-        if part in {";", "&&", "||", "|", "\n", "\r\n"}:
+        if part in _SHELL_SEPARATORS:
             segments.append(command[start:match.start()])
             start = match.end()
     segments.append(command[start:])
@@ -93,6 +97,13 @@ def _verify_label(words: list[str]) -> str:
             return _verify_label(args[1:])
         if args and _executable(args[0]) == "build_dist":
             return "build_dist"
+    if any(arg in {"--version", "--help", "-h", "-V"} for arg in args):
+        return ""
+    if name == "pytest" and any(arg in {
+        "--collect-only", "--collectonly", "--co", "--fixtures", "--funcargs",
+        "--fixtures-per-test", "--markers", "--setup-plan",
+    } for arg in args):
+        return ""
     if name == "node" and any(arg in {"-c", "--check"} for arg in args):
         return "node --check"
     if name == "certutil" and any(arg.casefold() == "-hashfile" for arg in args):
@@ -135,10 +146,47 @@ def _is_read(words: list[str]) -> bool:
     return name in _READ_COMMANDS
 
 
+def _path_module(*paths: str):
+    if any(ntpath.splitdrive(path)[0] or "\\" in path for path in paths):
+        return ntpath
+    return posixpath
+
+
 def _path_key(path: str, cwd: str) -> str:
-    if ntpath.splitdrive(path)[0] or ntpath.splitdrive(cwd)[0] or "\\" in path:
-        return ntpath.normcase(ntpath.normpath(ntpath.join(cwd, path)))
-    return posixpath.normpath(posixpath.join(cwd, path))
+    style = _path_module(path, cwd)
+    return style.normcase(style.normpath(style.join(cwd, path)))
+
+
+def _within_workspace(cwd: str, workspace: str) -> bool:
+    if not cwd or not workspace:
+        return True
+    style = _path_module(cwd, workspace)
+    root = style.normcase(style.normpath(workspace))
+    target = style.normcase(style.normpath(style.join(root, cwd)))
+    try:
+        return style.commonpath((root, target)) == root
+    except ValueError:
+        return False
+
+
+def _tool_name(payload: dict) -> str:
+    return str(payload.get("tool_name") or "tool").casefold().rsplit("__", 1)[-1]
+
+
+def _direct_script(words: list[str]) -> str:
+    """Recognize a direct rerun of an edited script, not generic shell housekeeping."""
+    if not words:
+        return ""
+    name = _executable(words[0])
+    if re.fullmatch(r"(?:python(?:3(?:\.\d+)?)?|py|node|bash|sh|pwsh|powershell)", name):
+        args = [arg for arg in words[1:] if arg not in {"-B", "-I", "-u", "-File", "-file", "--"}]
+        target = args[0] if args else ""
+    else:
+        target = words[0]
+    if target.startswith("-"):
+        return ""
+    extension = posixpath.splitext(ntpath.basename(target).casefold())[1]
+    return target if extension in {".py", ".sh", ".js", ".mjs", ".cjs", ".ps1", ".bat", ".cmd"} else ""
 
 
 def _normalized_command(command: str) -> str:
@@ -154,7 +202,7 @@ def _normalized_command(command: str) -> str:
 
 def _classify(payload: dict) -> _ToolCall:
     tool_name = str(payload.get("tool_name") or "tool").casefold()
-    name = tool_name.rsplit("__", 1)[-1]
+    name = _tool_name(payload)
     tool_input = payload.get("tool_input")
     args = tool_input if isinstance(tool_input, dict) else {}
     command = args.get("command", args.get("cmd", tool_input))
@@ -164,18 +212,31 @@ def _classify(payload: dict) -> _ToolCall:
     command = command if isinstance(command, str) else ""
     target = next((args[key] for key in ("file_path", "path", "filename", "target")
                    if isinstance(args.get(key), str)), "")
-    cwd = str(args.get("workdir") or payload.get("tool_cwd") or payload.get("cwd") or "")
+    cwd = str(payload.get("tool_cwd") or payload.get("cwd") or "")
+    workdir = args.get("workdir")
+    if isinstance(workdir, str) and workdir:
+        cwd = _path_key(workdir, cwd)
     kind, label, files = "generic", short_text(name, 100), ()
+    single_command, script = False, ""
     canonical = tool_input
     if name in _EDIT_TOOLS:
         patch = command or args.get("patch", "")
         paths = [a or b for a, b in _PATCH_FILES.findall(patch)] if isinstance(patch, str) else []
         files = tuple(dict.fromkeys(path.strip() for path in [target, *paths] if path.strip()))
-        canonical = sorted(_path_key(path, cwd) for path in files) if files else tool_input
+        # Target equality is not patch equality. Only identical edits may be denied.
+        canonical = (sorted(_path_key(path, cwd) for path in files), tool_input)
         kind = "edit"
     elif name in _SHELL_TOOLS and command:
         canonical = _normalized_command(command)
-        words = [_command_words(part) for part in _shell_segments(command)]
+        stripped = command.strip()
+        words = [_command_words(part) for part in _shell_segments(stripped)]
+        # Pipelines, fallbacks, background jobs, and multiple commands can
+        # return an exit code from a different command. A leading PowerShell
+        # call operator (&) is the exception.
+        single_command = len(words) == 1 and all(
+            token.group() not in _SHELL_SEPARATORS or (token.group() == "&" and token.start() == 0)
+            for token in _SHELL_PARTS.finditer(stripped)
+        )
         checks = list(dict.fromkeys(check for part in words if (check := _verify_label(part))))
         if checks:
             kind, label = "verification", " / ".join(checks)
@@ -183,6 +244,8 @@ def _classify(payload: dict) -> _ToolCall:
             kind = "poll"
         elif words and all(_is_read(part) for part in words):
             kind = "read"
+        elif single_command:
+            script = _direct_script(words[0])
     elif name in _READ_TOOLS:
         canonical = dict(args)
         for key in ("file_path", "path", "filename", "target"):
@@ -196,7 +259,8 @@ def _classify(payload: dict) -> _ToolCall:
         canonical = args.get("session_id", args.get("id", tool_input))
     if name in _SHELL_TOOLS:
         tool_name = "shell"
-    return _ToolCall(fingerprint((tool_name, _path_key(cwd, ""), canonical)), kind, label, files)
+    signature = fingerprint((payload.get("agent_id") or None, tool_name, _path_key(cwd, ""), canonical))
+    return _ToolCall(signature, kind, label, files, cwd, single_command, script)
 
 
 def _response_text(response) -> str:
@@ -209,26 +273,80 @@ def _response_text(response) -> str:
     return ""
 
 
-def tool_failed(payload: dict) -> bool:
-    """Read structured errors or the exit-code header emitted by Codex shell tools."""
+def tool_outcome(payload: dict) -> bool | None:
+    """Separate observed failure/success from output with no reliable exit status."""
     response = payload.get("tool_response", payload.get("tool_result"))
-    for fields in (payload, response):
-        if not isinstance(fields, dict):
-            continue
+    records = [fields for fields in (payload, response) if isinstance(fields, dict)]
+    # A skipped, unfinished, or interrupted run is neither a successful
+    # check nor evidence that the code was rejected by a completed test.
+    if any(str(fields.get("status", "")).casefold() in {
+        "running", "in_progress", "started", "queued", "cancelled", "canceled",
+        "interrupted", "timeout", "timed_out", "not_run", "skipped", "status_unknown",
+    } for fields in records):
+        return None
+    has_zero_exit, has_success = False, False
+    for fields in records:
+        status = str(fields.get("status", "")).casefold()
         if (fields.get("success") is False or fields.get("is_error") or
                 fields.get("isError") or fields.get("error") or
-                str(fields.get("status", "")).casefold() in {"error", "failed", "cancelled"}):
-            return True
+                status in {"error", "failed"}):
+            return False
+        has_success = has_success or fields.get("success") is True
         for key in ("exit_code", "exitCode", "returncode", "return_code"):
             code = fields.get(key)
-            if (type(code) is int or isinstance(code, str) and re.fullmatch(r"-?\d+", code)):
-                return int(code) != 0
+            if type(code) is int or isinstance(code, str) and re.fullmatch(r"-?\d{1,12}", code):
+                if int(code) != 0:
+                    return False
+                has_zero_exit = True
+    # An MCP/adapter's success flag can mean transport success, not shell exit zero.
+    shell = _tool_name(payload) in _SHELL_TOOLS
+    if has_zero_exit or (has_success and not shell):
+        return True
+    if shell:
+        # Native unified exec can expose just the program's text here. Text
+        # like "Error:" or "exit code 1" may be printed by a successful test.
+        return None
     text = _response_text(response)
     header = re.split(r"(?im)^(?:final )?output:\s*", text, maxsplit=1)[0]
     exit_code = _EXIT_CODE.search(header)
-    if exit_code:
-        return int(exit_code.group(1)) != 0
-    return bool(_ERROR_HEADER.match(text))
+    if (exit_code and int(exit_code.group(1)) != 0) or _ERROR_HEADER.match(text):
+        return False
+    # Official unified exec can send only the program's output. Absence of an
+    # error header (or even a line printed by the program) does not prove success.
+    return None
+
+
+def _event_turn_id(payload: dict) -> str | None:
+    value = payload.get("turn_id")
+    return redact_text(value) if isinstance(value, str) and value else None
+
+
+def _start_key(payload: dict) -> str | None:
+    tool_id = payload.get("tool_use_id")
+    return fingerprint((payload.get("agent_id") or None, tool_id)) if isinstance(tool_id, str) and tool_id else None
+
+
+def _remember_start(payload: dict, session: dict, call: _ToolCall) -> None:
+    key = _start_key(payload)
+    if key is None or (call.kind != "edit" and _tool_name(payload) not in _SHELL_TOOLS):
+        return
+    starts = session.setdefault("_tool_starts", {})
+    if key in starts:
+        return
+    if len(starts) >= 128:
+        del starts[next(iter(starts))]
+    turn = session["turn_state"]
+    starts[key] = {
+        "turn_id": _event_turn_id(payload) or turn["turn_id"],
+        "turn_generation": session.get("_turn_generation", 0),
+        "verification_epoch": turn.get("verification_epoch", 0),
+        "task_id": session["task"]["task_id"],
+    }
+
+
+def _take_start(payload: dict, session: dict) -> dict:
+    key = _start_key(payload)
+    return session.get("_tool_starts", {}).pop(key, {}) if key else {}
 
 
 def _count(counts: dict, key: str) -> int:
@@ -245,9 +363,10 @@ def _nudge(session: dict, message: str) -> dict:
 
 
 def handle_pre_tool_use(payload: dict, session: dict, cfg: dict) -> dict:
+    call = _classify(payload)
+    _remember_start(payload, session, call)
     if not cfg["modules"]["executionGuard"]:
         return {}
-    call = _classify(payload)
     state = session["guard_state"]
     limits, settings = cfg["limits"], cfg["guard"]
     failures = state["fail_streaks"].get(call.signature, 0)
@@ -284,42 +403,78 @@ def _is_doc_only_edit(files: tuple[str, ...]) -> bool:
     return all(posixpath.splitext(ntpath.basename(path).casefold())[1] in _DOC_EXTENSIONS for path in files)
 
 
-def handle_post_tool_use(payload: dict, session: dict, cfg: dict, *, failed: bool | None = None) -> dict:
+def handle_post_tool_use(payload: dict, session: dict, cfg: dict, *, outcome: bool | None) -> dict:
     call = _classify(payload)
-    if failed is None:
-        failed = tool_failed(payload)
     state, turn, task = session["guard_state"], session["turn_state"], session["task"]
+    start = _take_start(payload, session)
+    turn_id = start.get("turn_id", _event_turn_id(payload) or turn["turn_id"])
+    epoch = turn.get("verification_epoch", 0)
+    origin_epoch = start.get("verification_epoch", epoch)
+    current_root = (
+        not payload.get("agent_id") and turn_id == turn["turn_id"]
+        and (not start or start["turn_generation"] == session.get("_turn_generation", 0))
+    )
+    in_scope = (not payload.get("tool_target_is_remote")
+                and _within_workspace(call.cwd, session["cwd"]))
+    same_task = not start or start["task_id"] == task["task_id"]
+    eligible = current_root and in_scope and same_task and epoch == origin_epoch
+    failed = outcome is False
     enabled = cfg["modules"]["executionGuard"]
     if enabled:
         state["recent_calls"].append({"signature": call.signature, "kind": call.kind, "failed": failed})
         del state["recent_calls"][:-64]
         if failed:
             _count(state["fail_streaks"], call.signature)
-        else:
+        elif outcome is True or call.kind == "edit":
             state["fail_streaks"].pop(call.signature, None)
-    turn["consecutive_failures"] = turn["consecutive_failures"] + 1 if failed else 0
-    if call.kind == "edit" and not failed:
+    if current_root:
+        turn["tool_calls_in_turn"] = turn.get("tool_calls_in_turn", 0) + 1
+        if in_scope and outcome is not None:
+            turn["consecutive_failures"] = turn["consecutive_failures"] + 1 if failed else 0
+    if current_root and in_scope and same_task and call.kind == "edit" and not failed:
+        # Native apply_patch often returns a plain success string. An edit
+        # without known failure could still have changed code and invalidates it.
         turn["edits_in_turn"] += 1
-        turn["commands_after_last_edit"] = 0
-        turn["verification_prompted_at_edits"] = None
         if not _is_doc_only_edit(call.files):
             turn["code_edits_in_turn"] = turn.get("code_edits_in_turn", 0) + 1
             turn["unverified_edits"] += 1
+            turn["verification_epoch"] = epoch + 1
+            task["acceptance_revision"] = task.get("acceptance_revision", 0) + 1
+            turn["commands_after_last_edit"] = 0
+            turn["verification_prompted_at_edits"] = None
             turn["last_verification_passed"] = None
             turn["last_verification_summary"] = ""
+            files = [redact_text(_path_key(path, call.cwd)) for path in call.files]
+            turn["_last_code_edit_paths"] = files[-100:]
         for key in ("fail_streaks", "read_counts", "poll_counts"):
             state[key].clear()
         paths = [short_text(path, 1000) for path in call.files]
         task["modified_files"] = list(dict.fromkeys(task["modified_files"] + paths))[-100:]
         if task["status"] == "active":
             task["updated_at"] = time.time()
-    elif call.kind == "verification":
-        record_verification(session, not failed, f"{call.label}: {'failed' if failed else 'passed'}")
-    elif not failed and str(payload.get("tool_name") or "").casefold().rsplit("__", 1)[-1] in _SHELL_TOOLS:
-        if call.kind == "generic":
+    elif call.kind == "verification" and same_task:
+        check_status = outcome if call.single_command else None
+        label = {True: "passed", False: "failed", None: "result unknown"}[check_status]
+        record_verification(
+            session, check_status, f"{call.label}: {label}",
+            agent_id=payload.get("agent_id"), turn_id=turn_id,
+            tool_use_id=payload.get("tool_use_id"), cwd=call.cwd,
+            verification_epoch=origin_epoch, eligible=eligible,
+            # Bind exact harness and input (including options/env) and effective cwd.
+            # Persist the digest, not the command or its arguments.
+            check_key=(fingerprint((payload.get("tool_name"), call.cwd, payload.get("tool_input")))
+                       if call.single_command and call.cwd else None),
+        )
+        if eligible:
+            # The tool already attempted a relevant check; with a host that omits
+            # exit status, prodding it to rerun under the same host won't prove more.
+            turn["commands_after_last_edit"] = turn.get("commands_after_last_edit", 0) + 1
+    elif eligible and not failed and call.script:
+        script = redact_text(_path_key(call.script, call.cwd))
+        if turn.get("_last_code_edit_paths") == [script]:
             turn["commands_after_last_edit"] = turn.get("commands_after_last_edit", 0) + 1
     if failed and enabled:
-        if call.kind == "verification":
+        if call.kind == "verification" and call.single_command:
             return _nudge(session, "Verification failed. Inspect the first failing check, "
                                    "fix its cause, and rerun that check.")
         return _nudge(session, "The tool call failed. Inspect its first error and correct "

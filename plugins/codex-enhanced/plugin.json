@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "codex-enhanced",
-  "version": "1.0.2",
-  "description": "Harness and lifecycle enhancement plugin for Codex: goal-driven intent alignment, dynamic communication guidance, conservative completion gate, execution guard, lightweight task ledger, efficiency telemetry, and multi-agent compatibility.",
+  "version": "2.0.0-preview.2",
+  "description": "Passive validation evidence and task ledger for Codex; legacy lifecycle intervention is explicit opt-in.",
   "author": {
     "name": "Starverse032",
     "url": "https://github.com/Starverse032"
@@ -22,11 +22,10 @@
   "extensions": {
     "com.openai": {
       "hooks": "./hooks/hooks.json",
-      "onboardingSkill": "./skills/ce-setup/SKILL.md",
       "interface": {
         "displayName": "Codex Enhanced",
-        "shortDescription": "Autonomy, completion gate, and execution guard for Codex",
-        "longDescription": "Codex Enhanced (CE) improves Codex autonomy, intent alignment, execution stability, and end-to-end delivery using native lifecycle hooks, lightweight task state, and focused skills—without replacing AGENTS.md or forcing heavy workflows on simple prompts.",
+        "shortDescription": "Observe checks and task evidence without steering Codex",
+        "longDescription": "Records scoped validation evidence and task state. Observer is the default; it neither adds model context nor starts, rewrites, or blocks commands. Legacy intervention requires explicit opt-in.",
         "developerName": "Starverse032",
         "category": "Developer Tools",
         "capabilities": [
@@ -35,11 +34,6 @@
           "Write"
         ],
         "websiteURL": "https://github.com/Starverse032/codex-enhanced",
-        "defaultPrompt": [
-          "Set up Codex Enhanced and run a diagnostic check",
-          "Deliver this task end-to-end with verified acceptance criteria",
-          "Show Codex Enhanced efficiency stats for the current session"
-        ],
         "brandColor": "#0F766E",
         "composerIcon": "./assets/composer-icon.png",
         "logo": "./assets/icon.png"

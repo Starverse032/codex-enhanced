@@ -2,3 +2,5 @@ interface:
   display_name: "CE Setup"
   short_description: "Set up and verify Codex Enhanced"
   default_prompt: "Set up Codex Enhanced and run a diagnostic check"
+policy:
+  allow_implicit_invocation: false

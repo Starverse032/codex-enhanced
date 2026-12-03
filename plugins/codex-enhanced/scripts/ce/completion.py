@@ -5,7 +5,7 @@ import re
 import time
 from datetime import datetime, timezone
 
-from .ledger import short_text
+from .ledger import acceptance_rows, fingerprint, short_text
 from .subagent import ExecutionContext
 
 _USER_BLOCKER = re.compile(
@@ -75,36 +75,48 @@ def _task_expired(created_at, max_minutes: int) -> bool:
 def _block_reason(session: dict, cfg: dict, payload: dict) -> str | None:
     completion = cfg["completion"]
     task, turn = session["task"], session["turn_state"]
+    criteria = []
     if (cfg["modules"]["taskLedger"] and completion["blockOnPendingTaskLedger"]
             and task["status"] == "active"):
         if task["pending_items"]:
             item = short_text(task["pending_items"][0], 220)
             return f"Address this pending task item and update the ledger: {item}"
-        if task["acceptance_criteria"] and not any(
-            isinstance(check, dict) and check.get("passed") is True
-            for check in task["verifications"]
-        ):
-            criterion = short_text(task["acceptance_criteria"][0], 220)
-            return f"Verify the task acceptance criteria and record the result. Start with: {criterion}"
+        if task["acceptance_criteria"]:
+            criteria = acceptance_rows(task)
     if completion["blockOnUnfinishedSubagents"] and any(
         agent["status"] == "running" for agent in session["subagents"].values()
     ):
         return "Collect the running subagents' results and integrate the findings before stopping."
-    if turn["edits_in_turn"] > 0:
-        passed = turn["last_verification_passed"]
-        if completion["blockOnFailingVerification"] and passed is False:
-            check = short_text(turn["last_verification_summary"], 180)
-            reason = "Fix the failing verification and rerun the relevant check."
-            return f"{reason} Latest result: {check}" if check else reason
+    passed = turn["last_verification_passed"]
+    edit_epoch = turn.get("verification_epoch", turn["edits_in_turn"])
+    if (turn["edits_in_turn"] > 0 and completion["blockOnFailingVerification"]
+            and passed is False):
+        check = short_text(turn["last_verification_summary"], 180)
+        reason = "Fix the failing verification and rerun the relevant check."
+        return f"{reason} Latest result: {check}" if check else reason
+
+    if criteria:
+        remaining = [row for row in criteria if row["status"] != "verified"]
+        if remaining:
+            key = fingerprint((task["task_id"], task.get("acceptance_revision", 0),
+                               sorted(row["id"] for row in criteria)))
+            if task.get("acceptance_prompt_key") != key:
+                task["acceptance_prompt_key"] = key
+                turn["verification_prompted_at_edits"] = edit_epoch
+                first = remaining[0]
+                text = short_text(first["text"], 145)
+                return ("Verify the task acceptance criteria. Use task report and record checks "
+                        f"with task verify --criterion. Start with: {text} ({first['id']})")
+    elif turn["edits_in_turn"] > 0:
         code_edits = turn.get("code_edits_in_turn", turn["edits_in_turn"])
-        already_prompted = turn.get("verification_prompted_at_edits") == turn["edits_in_turn"]
+        already_prompted = turn.get("verification_prompted_at_edits") == edit_epoch
         ran_post_edit_cmd = turn.get("commands_after_last_edit", 0) > 0
         if (completion["requireVerificationAfterEdits"] and passed is None
                 and code_edits > 0 and not already_prompted and not ran_post_edit_cmd):
-            turn["verification_prompted_at_edits"] = turn["edits_in_turn"]
+            turn["verification_prompted_at_edits"] = edit_epoch
             return "Run a relevant verification or check for the latest edits and confirm the result."
-    if completion.get("blockOnExplicitPartialProgress", False) and (
-        turn["edits_in_turn"] > 0 or session["metrics"]["tool_calls"] >= 2
+    if not criteria and completion.get("blockOnExplicitPartialProgress", False) and (
+        turn["edits_in_turn"] > 0 or turn.get("tool_calls_in_turn", 0) >= 2
     ):
         partial = _has_explicit_partial_progress(payload.get("last_assistant_message"))
         if partial:

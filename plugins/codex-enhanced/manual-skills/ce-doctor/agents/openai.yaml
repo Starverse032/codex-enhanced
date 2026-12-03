@@ -2,3 +2,5 @@ interface:
   display_name: "CE Doctor"
   short_description: "Diagnose CE hooks, config, and efficiency stats"
   default_prompt: "Show Codex Enhanced efficiency stats for the current session"
+policy:
+  allow_implicit_invocation: false

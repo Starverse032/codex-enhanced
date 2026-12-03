@@ -92,6 +92,7 @@ class LedgerTests(IsolatedCETestCase):
         self.assert_concurrent_updates(workers, updates)
 
     def test_session_start_isolates_clears_and_restores_task_context(self):
+        self.enable_legacy()
         task = self.task(session_id="session-A", goal="Ship the sample package",
                          pending_items=["Check the archive"], acceptance_criteria=["Archive opens"])
         independent = self.event("SessionStart", session_id="session-B", source="startup")

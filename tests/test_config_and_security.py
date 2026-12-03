@@ -9,6 +9,7 @@ from ce.paths import session_file, validate_session_id
 class ConfigAndSecurityTests(IsolatedCETestCase):
     def test_presets_load_expected_toggles_and_limits(self):
         modules = {
+            "modelIntervention": False,
             "intentEngine": True, "dynamicContext": True, "completionGate": True,
             "executionGuard": True, "taskLedger": True, "efficiencyMonitor": True,
             "subagentCompat": True, "nativeGoalCompat": True,
@@ -64,7 +65,7 @@ class ConfigAndSecurityTests(IsolatedCETestCase):
         self.assertEqual(session["metrics"]["tool_failures"], 4)
 
     def test_disabled_context_modules_skip_context_injection(self):
-        save_config({"modules": {"dynamicContext": False}})
+        self.enable_legacy({"modules": {"dynamicContext": False}})
         self.assertEqual(self.event("SessionStart", source="startup"), {})
         self.assert_context(self.event("UserPromptSubmit", prompt="Build the report."), "UserPromptSubmit")
         save_config({"modules": {"dynamicContext": False, "intentEngine": False}})
@@ -142,4 +143,5 @@ class ConfigAndSecurityTests(IsolatedCETestCase):
         at_limit = payload.ljust(limit, b" ")
         self.assertEqual(self.raw_hook(at_limit + b" "), {})
         self.assertFalse(self.data.exists())
-        self.assert_context(self.raw_hook(at_limit), "SessionStart")
+        self.assertEqual(self.raw_hook(at_limit), {})
+        self.assertTrue(self.data.exists())

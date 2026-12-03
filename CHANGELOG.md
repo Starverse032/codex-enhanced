@@ -2,6 +2,20 @@
 
 All notable changes to Codex Enhanced (CE) are documented here.
 
+## [2.0.0-preview.2] - 2026-12-03 (pre-release)
+
+- Added an optional read-only `task report --brief` view. It selects one outcome to check, one failure to narrow, or an existing result to inspect, rather than asking for a batch of tests.
+- Current workspace/revision evidence is kept separate from manual attestations, old observations and child runs. A different passing invocation or unknown exit cannot resolve a known failing invocation in the brief.
+- Kept Observer hooks silent and the legacy continuation path opt-in. Documented how to keep continuation without the generic post-edit verification reminder. No automatic test execution, changes to CI, or model prompting in the new feature.
+- Full desktop/real-model validation is separate from release packaging.
+
+## [2.0.0-preview.1] - 2026-12-03 (local preview)
+
+- Observer is the default: no CE hook context, denial, rewriting, continuation, or automatic tests. Legacy behavior requires explicit modules.modelIntervention opt-in; older expanded configuration does not opt in.
+- Task reports preserve scoped observations, including actual failures, and leave unchecked/unscoped/legacy results unknown. Manual attestations remain separate.
+- Automatic plugin skills/onboarding removed; explicit-only workflow files are shipped outside the discovery directory.
+- Upgrade audits CE's own skill cache without deleting its contents, warns about native cache replacement, and does not launch a native update over modified or unknown legacy skills. Re-register older CE bridges.
+
 ## [1.0.2] - 2026-12-01
 
 ### Fixed

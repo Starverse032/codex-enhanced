@@ -1,11 +1,11 @@
 import sqlite3
 from contextlib import closing
 
-from _support import IsolatedCETestCase
+from _support import LegacyCETestCase
 from ce.ledger import session_transaction
 
 
-class CompletionGateTests(IsolatedCETestCase):
+class CompletionGateTests(LegacyCETestCase):
     def test_simple_qa_allows_stop(self):
         self.assertEqual(self.event("UserPromptSubmit", prompt="What is the capital of France?"), {})
         self.assertEqual(self.event("Stop", last_assistant_message="Paris."), {})
@@ -33,12 +33,13 @@ class CompletionGateTests(IsolatedCETestCase):
 
     def test_acceptance_criteria_need_a_passing_verification(self):
         self.task(acceptance_criteria=["The archive can be opened"])
+        key = self.task("report")["criteria"][0]["id"]
         self.assert_blocked(self.event("Stop", last_assistant_message="First attempt."),
                             "Verify the task acceptance criteria")
-        self.task("verify", passed=False, summary="Archive could not be opened")
-        self.assert_blocked(self.event("Stop", last_assistant_message="Second attempt."),
-                            "The archive can be opened")
-        self.task("verify", passed=True, summary="Archive opened successfully")
+        self.task("verify", criterion_ids=[key], passed=False, summary="Archive could not be opened")
+        self.assertEqual(self.task("report")["criteria"][0]["status"], "failed")
+        self.assertEqual(self.event("Stop", last_assistant_message="Second attempt."), {})
+        self.task("verify", criterion_ids=[key], passed=True, summary="Archive opened successfully")
         self.event("UserPromptSubmit", prompt="Check the current result.", turn_id="next-turn")
         self.assertEqual(self.event("Stop", turn_id="next-turn"), {})
 
@@ -120,8 +121,7 @@ class CompletionGateTests(IsolatedCETestCase):
     def test_max_continuations_for_balanced_and_persistent(self):
         for preset, cap in (("balanced", 3), ("persistent", 5)):
             with self.subTest(preset=preset):
-                self.data.mkdir(exist_ok=True)
-                (self.data / "config.json").write_text(f'{{"preset": "{preset}"}}', encoding="utf-8")
+                self.enable_legacy({"preset": preset})
                 self.task(session_id=preset, pending_items=["Complete the remaining checks"])
                 for index in range(cap + 1):
                     self.event("PostToolUse", session_id=preset, tool_name="Read",

@@ -4,7 +4,7 @@ from __future__ import annotations
 import time
 
 from . import completion, context, goals, guard, monitor, subagent
-from .config import load_config
+from .config import hook_config, intervention_mode, load_config
 from .ledger import (
     is_duplicate_event, new_task, new_turn, redact_text, resolve_runtime_data_dir,
     session_transaction, short_text,
@@ -47,17 +47,22 @@ def _begin_turn(event: str, payload: dict, session: dict) -> None:
         return
     turn = session["turn_state"]
     turn_id = payload.get("turn_id")
-    if (event in {"PreModelRequest", "PostModelRequest", "PreCompact", "PostCompact"}
+    if (event in {"PreModelRequest", "PostModelRequest", "PreCompact", "PostCompact", "PostToolUse"}
             and turn["turn_id"] is not None):
+        # Tool results can arrive after a later turn begins; they cannot start
+        # a new root turn when an earlier lifecycle event has already done so.
         return
     if isinstance(turn_id, str) and turn_id:
         turn_id = redact_text(turn_id)
-        if turn_id == turn["turn_id"]:
+        if turn_id == turn["turn_id"] or turn_id in session.get("_retired_turns", ()):
             return
     elif event == "UserPromptSubmit":
         turn_id = None
     else:
         return
+    if turn["turn_id"] is not None:
+        session["_retired_turns"] = (session.get("_retired_turns", []) + [turn["turn_id"]])[-32:]
+    session["_turn_generation"] = session.get("_turn_generation", 0) + 1
     session["turn_state"] = new_turn(turn_id, turn["total_continuations"])
 
 
@@ -98,6 +103,11 @@ def _handle(event: str, payload: dict, session: dict, cfg: dict,
             exec_ctx: subagent.ExecutionContext) -> dict:
     modules = cfg["modules"]
     _begin_turn(event, payload, session)
+    if event in {"Stop", "Interrupt"}:
+        turn_id = payload.get("turn_id")
+        current = session["turn_state"]["turn_id"]
+        if isinstance(turn_id, str) and turn_id and current is not None and redact_text(turn_id) != current:
+            return {}
     _native_goal(event, payload, session, cfg)
     if event == "SessionStart":
         if (payload.get("source") == "clear" and not payload.get("agent_id")
@@ -109,9 +119,9 @@ def _handle(event: str, payload: dict, session: dict, cfg: dict,
     if event == "PreToolUse":
         return guard.handle_pre_tool_use(payload, session, cfg)
     if event == "PostToolUse":
-        failed = guard.tool_failed(payload)
-        monitor.record_tool_call(session, failed, enabled=modules["efficiencyMonitor"])
-        return guard.handle_post_tool_use(payload, session, cfg, failed=failed)
+        outcome = guard.tool_outcome(payload)
+        monitor.record_tool_call(session, outcome is False, enabled=modules["efficiencyMonitor"])
+        return guard.handle_post_tool_use(payload, session, cfg, outcome=outcome)
     if event == "Stop":
         return completion.evaluate_stop(payload, session, cfg, exec_ctx)
     if event == "PreModelRequest":
@@ -122,8 +132,9 @@ def _handle(event: str, payload: dict, session: dict, cfg: dict,
         return _agent_event(event, payload, session, cfg)
     elif event == "Interrupt":
         session["turn_state"]["interrupted"] = True
-    elif event == "SessionEnd":
+    elif event == "SessionEnd" and not payload.get("agent_id"):
         session.pop("_model_requests", None)
+        session.pop("_tool_starts", None)
         for agent in session["subagents"].values():
             if agent["status"] == "running":
                 agent["status"] = "cancelled"
@@ -153,7 +164,9 @@ def dispatch(event_name: str, payload: dict, source: str = "unknown", explicit_d
         if initial.disabled or not payload.get("session_id"):
             return {}
         explicit_data_dir = resolve_runtime_data_dir(explicit_data_dir)
-        cfg, _, _ = load_config(explicit_data_dir)
+        configured, _, _ = load_config(explicit_data_dir)
+        legacy = intervention_mode(configured) == "legacy"
+        cfg = hook_config(configured)
         with session_transaction(payload["session_id"], explicit_data_dir) as session:
             if is_duplicate_event(session, event_name, payload,
                                   cfg["compatibility"]["dedupWindowSeconds"], source=source):
@@ -170,9 +183,15 @@ def dispatch(event_name: str, payload: dict, source: str = "unknown", explicit_d
                 exec_ctx = subagent.ExecutionContext()
             if not child:
                 session["mode"] = exec_ctx.mode
-                if isinstance(payload.get("cwd"), str):
-                    session["cwd"] = redact_text(payload["cwd"])
-            result = _wire_output(event_name, _handle(event_name, payload, session, cfg, exec_ctx))
+                if event_name in {"SessionStart", "UserPromptSubmit"} or not session["cwd"]:
+                    # Native tool payloads expose the tool's effective cwd,
+                    # which can belong to a different project or worktree.
+                    cwd = payload.get("workspace_cwd") or payload.get("cwd")
+                    if isinstance(cwd, str) and cwd:
+                        session["cwd"] = redact_text(cwd)
+            observed = _handle(event_name, payload, session, cfg, exec_ctx)
+            # A future handler cannot accidentally give Observer model-visible behavior.
+            result = _wire_output(event_name, observed) if legacy else {}
             if cfg["modules"]["efficiencyMonitor"]:
                 monitor.record_hook_runtime(session, (time.perf_counter() - started) * 1000)
             return result

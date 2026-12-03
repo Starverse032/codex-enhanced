@@ -17,6 +17,7 @@ from typing import Any
 from . import MARKETPLACE_NAME, PLUGIN_NAME
 from .doctor import CE_HOOK_MARKER, find_codex_binary
 from .paths import codex_home, plugin_root, repo_root
+from .skill_layout import inspect_cached_skills
 
 _UNSAFE_CMD_CHARS = re.compile(r'[%&|\^"<>\n\r\x00]')
 
@@ -259,6 +260,23 @@ def install_plugin(
         ],
     }
 
+    skill_audit = inspect_cached_skills(c_home)
+    report["steps"].append({"step": "legacy_ce_skill_audit", "read_only": True, **skill_audit})
+    if skill_audit["stock"] or skill_audit["retained"]:
+        report["next_steps"].append(
+            "CE's skill audit is read-only. The native Codex installer can replace/prune its "
+            "own version cache; keep the old release separately if you need rollback."
+        )
+    if skill_audit["retained"]:
+        report["native_update_blocked"] = True
+        report["next_steps"].append(
+            "Unknown, modified, or linked legacy CE skills were kept. Review/back up those paths "
+            "before an in-place native update, or use a separate CODEX_HOME."
+        )
+        if not dry_run:
+            report["ok"] = False
+            return report
+
     installed_plugin_path = plugin_root()
     if not dry_run:
         c_home.mkdir(parents=True, exist_ok=True)
@@ -287,6 +305,10 @@ def install_plugin(
         res = merge_hooks_file(proj_hooks, hook_script, source_tag="project-hooks", dry_run=dry_run)
         report["steps"].append(res)
 
+    report["next_steps"].append(
+        "Upgrading? Re-register every previous CE user/project bridge against this version, "
+        "then review those hooks again; old bridges can still target the previous runtime."
+    )
     return report
 
 

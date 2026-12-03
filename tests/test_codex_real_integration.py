@@ -63,6 +63,15 @@ class TestCodexRealIntegration(unittest.TestCase):
             inst_out = json.loads(r_inst.stdout)
             self.assertTrue(inst_out["ok"])
 
+            # Inspect the native cache, not just the source manifest.
+            from ce import __version__
+            selected = (c_home / "plugins" / "cache" / "codex-enhanced-local" /
+                        "codex-enhanced" / __version__)
+            cached_manifest = json.loads((selected / "plugin.json").read_text(encoding="utf-8"))
+            self.assertEqual(cached_manifest["version"], __version__)
+            self.assertFalse((selected / "skills").exists())
+            self.assertNotIn("onboardingSkill", cached_manifest["extensions"]["com.openai"])
+
             # Verify plugin enabled in config.toml
             toml_txt = (c_home / "config.toml").read_text(encoding="utf-8")
             self.assertIn("codex-enhanced@codex-enhanced-local", toml_txt)

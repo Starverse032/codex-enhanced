@@ -19,6 +19,7 @@ class SubagentCompatibilityTests(IsolatedCETestCase):
         self.assertFalse(self.data.exists())
 
     def test_orchestrator_env_markers_own_continuation(self):
+        self.enable_legacy()
         cfg, _, _ = load_config()
         self.assertEqual(cfg["limits"]["delegatedMaxContinuations"], 0)
         for marker, value in (
@@ -39,6 +40,7 @@ class SubagentCompatibilityTests(IsolatedCETestCase):
                 self.assertEqual(session["turn_state"]["continuations_in_turn"], 0)
 
     def test_dont_ask_without_markers_uses_one_delegated_exec_continuation(self):
+        self.enable_legacy()
         context = detect_execution_context({"permission_mode": "dontAsk"})
         self.assertEqual(context.mode, "delegated_exec")
         self.assertTrue(context.is_delegated)
@@ -56,6 +58,7 @@ class SubagentCompatibilityTests(IsolatedCETestCase):
         self.assertEqual(session["turn_state"]["continuations_in_turn"], 1)
 
     def test_delegated_guidance_includes_strict_scope_for_substantial_prompts(self):
+        self.enable_legacy()
         scope = "Stay within the assigned task and files. Treat whole-project changes as outside scope."
         prompt = "Implement archive validation in packaging.py and verify the generated ZIP."
         delegated = self.event("UserPromptSubmit", prompt=f"[CE:delegated] {prompt}")

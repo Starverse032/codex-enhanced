@@ -9,10 +9,18 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from .config import load_config
+from . import MARKETPLACE_NAME, PLUGIN_NAME, __version__
+from .config import intervention_mode, load_config
 from .paths import codex_home, plugin_root, resolve_runtime_data_dir, sessions_dir
+from .skill_layout import inspect_cached_skills
 
 CE_HOOK_MARKER = "ce_hook.py"
+_CACHE_HOOK_VERSION = re.compile(
+    rf"plugins[/\\]cache[/\\]{re.escape(MARKETPLACE_NAME)}[/\\]"
+    rf"{re.escape(PLUGIN_NAME)}[/\\]([0-9A-Za-z.+-]+)[/\\]scripts[/\\]ce_hook\.py",
+    re.IGNORECASE,
+)
+_CE_HOOK_COMMAND = re.compile(rf"(?<![\w.-]){re.escape(CE_HOOK_MARKER)}(?![\w.-])", re.IGNORECASE)
 
 
 def find_codex_binary() -> Path | None:
@@ -124,52 +132,128 @@ def _check_hooks_file(root: Path) -> dict[str, Any]:
         return {"name": "plugin_hooks_file", "status": "FAIL", "detail": str(exc)}
 
 
-def _check_skills(root: Path) -> dict[str, Any]:
-    skills_dir = root / "skills"
-    if not skills_dir.is_dir():
-        return {"name": "skills", "status": "WARN", "detail": "no skills directory"}
-    found = [p.parent.name for p in skills_dir.glob("*/SKILL.md")]
-    if not found:
-        return {"name": "skills", "status": "WARN", "detail": "no SKILL.md files found"}
-    return {"name": "skills", "status": "PASS", "detail": ", ".join(sorted(found))}
-
-
-def _count_ce_hooks(hooks_path: Path) -> int:
-    if not hooks_path.is_file():
-        return 0
+def _check_skills(root: Path, c_home: Path) -> dict[str, Any]:
+    cache = inspect_cached_skills(c_home)
     try:
-        data = json.loads(hooks_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return 0
-    count = 0
-    for groups in (data.get("hooks") or {}).values():
-        if not isinstance(groups, list):
-            continue
-        for grp in groups:
-            for h in (grp.get("hooks") or []):
-                cmd = f"{h.get('command', '')} {h.get('commandWindows', '')}"
-                if CE_HOOK_MARKER in cmd:
-                    count += 1
-    return count
+        data = json.loads((root / "plugin.json").read_text(encoding="utf-8"))
+        ext = data.get("extensions", {}).get("com.openai", {})
+        bundled = (root / "skills").exists() or (root / "skills").is_symlink() or bool(ext.get("onboardingSkill"))
+    except (OSError, AttributeError, ValueError):
+        bundled = True
+    current_prefix = f"plugins/cache/{MARKETPLACE_NAME}/{PLUGIN_NAME}/{__version__}/"
+    current_stock = any(path.startswith(current_prefix) for path in cache["stock"])
+    if bundled or current_stock or cache["retained"]:
+        return {
+            "name": "skills", "status": "WARN",
+            "detail": "Review possible legacy CE skill discovery; absence of automatic CE skill metadata was not verified.",
+            "evidence": {"bundled_or_unverified": bundled, **cache},
+            "next_action": "Review retained copies with upgrade --dry-run; the CE audit never deletes cached skills.",
+        }
+    if cache["stock"]:
+        return {
+            "name": "skills", "status": "INFO",
+            "detail": ("This CE bundle registers no skills. Stock older cache entries were observed "
+                       "but their presence does not show that Codex loads them."),
+            "evidence": cache,
+        }
+    return {
+        "name": "skills", "status": "PASS",
+        "detail": ("No auto-discovered skills in this CE bundle, and no legacy skill files detected "
+                   "in its managed cache. Manual workflows are not registered."),
+    }
 
 
-def run_doctor(explicit_codex_home: str | Path | None = None, explicit_data_dir: str | Path | None = None) -> dict[str, Any]:
+def _project_root(explicit_project: str | Path | None) -> Path:
+    if explicit_project is not None:
+        return Path(explicit_project).expanduser().resolve()
+    cwd = Path.cwd()
+    return next((p for p in (cwd, *cwd.parents) if (p / ".git").exists()), cwd)
+
+
+def _check_hook_bridge(hooks_path: Path, scope: str) -> dict[str, Any]:
+    """Inspect a local configuration file, without running its commands."""
+    evidence: dict[str, Any] = {"path": str(hooks_path)}
+    check: dict[str, Any] = {
+        "name": f"{scope}_hooks_bridge", "scope": scope, "evidence": evidence,
+    }
+    cached_versions: set[str] = set()
+    try:
+        document = json.loads(hooks_path.read_text(encoding="utf-8"))
+        if not isinstance(document, dict) or not isinstance(document.get("hooks", {}), dict):
+            raise ValueError("expected a hooks object")
+        count = 0
+        events: list[str] = []
+        for event, groups in document.get("hooks", {}).items():
+            if not isinstance(groups, list):
+                raise ValueError("expected hook groups")
+            event_count = 0
+            for group in groups:
+                if not isinstance(group, dict) or not isinstance(group.get("hooks"), list):
+                    raise ValueError("expected hook handlers")
+                for handler in group["hooks"]:
+                    if not isinstance(handler, dict):
+                        raise ValueError("invalid hook handler")
+                    commands = (handler.get("command"), handler.get("commandWindows"))
+                    for command in commands:
+                        if isinstance(command, str):
+                            cached_versions.update(_CACHE_HOOK_VERSION.findall(command))
+                    if any(isinstance(command, str) and _CE_HOOK_COMMAND.search(command)
+                           for command in commands):
+                        event_count += 1
+            if event_count:
+                events.append(event)
+                count += event_count
+    except FileNotFoundError:
+        count, events = 0, []
+    except (OSError, ValueError, RecursionError):
+        return {
+            **check, "status": "WARN",
+            "detail": f"CE hook registration not verified: cannot read valid hook configuration at {hooks_path}",
+            "next_action": "Check that this hooks.json is readable and uses Codex's hook configuration format.",
+        }
+
+    evidence.update({"handlers": count, "events": sorted(events), "cached_versions": sorted(cached_versions)})
+    if count:
+        return {
+            **check, "status": "PASS",
+            "detail": f"{count} configured handler(s) referencing {CE_HOOK_MARKER} in {hooks_path} (configuration only)",
+        }
+    return {**check, "status": "INFO", "detail": f"no CE hook handlers found in {hooks_path}"}
+
+
+def run_doctor(
+    explicit_codex_home: str | Path | None = None,
+    explicit_data_dir: str | Path | None = None,
+    *,
+    explicit_project: str | Path | None = None,
+) -> dict[str, Any]:
     """Run non-destructive environment and installation diagnostics."""
     root = plugin_root()
     c_home = codex_home(explicit_codex_home)
-    d_dir = resolve_runtime_data_dir(explicit_data_dir)
+    d_dir = resolve_runtime_data_dir(explicit_data_dir, explicit_codex_home=c_home)
     checks: list[dict[str, Any]] = [
         _check_manifest(root),
         _check_hooks_file(root),
-        _check_skills(root),
+        _check_skills(root, c_home),
     ]
 
     # Config & writable data dir
     cfg, cfg_warns, cfg_path = load_config(d_dir)
+    mode = intervention_mode(cfg)
+    checks.append({
+        "name": "mode", "status": "INFO",
+        "detail": (
+            "Observer: this CE runtime records facts; no CE hook context, denial, or continuation."
+            if mode == "observer" else
+            "Legacy intervention explicitly enabled; selected CE context, denials, and continuations can affect the model."
+        ),
+        "evidence": {"mode": mode, "model_intervention": mode == "legacy"},
+        "next_action": "Check and re-register any bridges left by an older installation; this check does not certify their runtime.",
+    })
     if cfg_warns:
         checks.append({"name": "config", "status": "WARN", "detail": "; ".join(cfg_warns)})
     else:
-        checks.append({"name": "config", "status": "PASS", "detail": f"preset={cfg['preset']} ({cfg_path})"})
+        checks.append({"name": "config", "status": "PASS", "detail": f"mode={mode}; preset={cfg['preset']} ({cfg_path})"})
 
     try:
         d_dir.mkdir(parents=True, exist_ok=True)
@@ -205,7 +289,7 @@ def run_doctor(explicit_codex_home: str | Path | None = None, explicit_data_dir:
                 checks.append({
                     "name": "codex_plugin_hooks_feature",
                     "status": "PASS" if plugin_hooks_supported else "INFO",
-                    "detail": ph_line + ("" if plugin_hooks_supported else " (use --register-user-hooks bridge)"),
+                    "detail": ph_line + ("" if plugin_hooks_supported else " (bundled hooks not reported enabled)"),
                 })
 
     # Check CODEX_HOME config.toml & hooks.json
@@ -220,30 +304,62 @@ def run_doctor(explicit_codex_home: str | Path | None = None, explicit_data_dir:
     plugin_enabled = bool(re.search(r'\[plugins\."codex-enhanced@[^"]+"\]\s*enabled\s*=\s*true', toml_text))
     checks.append({
         "name": "codex_plugin_registration",
+        "scope": "plugin",
         "status": "PASS" if plugin_enabled else "INFO",
-        "detail": "enabled in config.toml" if plugin_enabled else f"not yet enabled in {cfg_toml_path}",
+        "detail": "enabled in config.toml (configuration only)" if plugin_enabled
+                  else f"no enabled CE entry verified in {cfg_toml_path}",
+        "evidence": {"path": str(cfg_toml_path), "enabled_entry_found": plugin_enabled},
     })
 
     user_hooks_path = c_home / "hooks.json"
-    ce_user_hooks = _count_ce_hooks(user_hooks_path)
-    if ce_user_hooks > 0:
-        trusted_count = len(re.findall(r"\[hooks\.state\.'[^']*hooks\.json:", toml_text))
-        checks.append({
-            "name": "user_hooks_bridge",
-            "status": "PASS",
-            "detail": f"{ce_user_hooks} CE hook handler(s) in {user_hooks_path} (trusted entries in config.toml: {trusted_count})",
-        })
+    project_hooks_path = _project_root(explicit_project) / ".codex" / "hooks.json"
+    user_bridge = _check_hook_bridge(user_hooks_path, "user")
+    if project_hooks_path.parent.resolve() == c_home:
+        project_bridge: dict[str, Any] = {
+            "name": "project_hooks_bridge", "scope": "project", "status": "INFO",
+            "detail": "same configuration path as the user bridge; not counted again",
+            "evidence": {"path": str(project_hooks_path)},
+        }
     else:
+        project_bridge = _check_hook_bridge(project_hooks_path, "project")
+    checks.extend((user_bridge, project_bridge))
+    old_targets = {
+        check["scope"]: sorted(set(check["evidence"].get("cached_versions", [])) - {__version__})
+        for check in (user_bridge, project_bridge)
+    }
+    old_targets = {scope: versions for scope, versions in old_targets.items() if versions}
+    if old_targets:
         checks.append({
-            "name": "user_hooks_bridge",
-            "status": "INFO",
-            "detail": f"no CE hooks registered in {user_hooks_path}",
+            "name": "older_hook_bridges", "status": "WARN",
+            "detail": "Some configured bridges name a different CE cache version; silence/runtime is not verified for these handlers.",
+            "evidence": {"versions_by_scope": old_targets},
+            "next_action": "Re-register each listed bridge for this version, then review and trust it in Codex; check other projects separately.",
         })
+
+    configured_scopes = [bridge["scope"] for bridge in (user_bridge, project_bridge) if bridge["status"] == "PASS"]
+    if plugin_enabled:
+        configured_scopes.append("plugin")
+    checks.append({
+        "name": "hook_trust", "status": "UNKNOWN",
+        "detail": "Hook approval for CE was not verified. Registration and unrelated approvals do not establish trust.",
+        "evidence": {"configured_scopes": configured_scopes},
+        "next_action": (
+            "Review the CE handlers for the intended scope in Codex /hooks or Desktop Settings > Hooks."
+            if configured_scopes else
+            "If you want CE hooks, configure the intended user or project scope, then review them in Codex."
+        ),
+    })
+    checks.append({
+        "name": "hook_runtime", "status": "UNKNOWN",
+        "detail": "No scope-specific execution was observed by this check. This does not imply a hook failed.",
+        "evidence": {"configured_scopes": configured_scopes},
+        "next_action": "After reviewing trust, check for CE hook activity in a normal session for that scope.",
+    })
 
     # Check potential overlaps
     agents_md = c_home / "AGENTS.md"
     if agents_md.is_file():
-        checks.append({"name": "global_agents_md", "status": "INFO", "detail": f"present ({agents_md}); CE avoids repeating overlapping style rules"})
+        checks.append({"name": "global_agents_md", "status": "INFO", "detail": f"present ({agents_md}); Observer does not inject style rules; legacy can avoid duplicates"})
     goals_db = c_home / "goals_1.sqlite"
     if goals_db.is_file():
         checks.append({"name": "native_goals_db", "status": "INFO", "detail": f"present ({goals_db}); CE Completion Gate yields to active /goal"})
@@ -262,4 +378,5 @@ def run_doctor(explicit_codex_home: str | Path | None = None, explicit_data_dir:
     checks.append({"name": "sessions", "status": "INFO", "detail": f"{session_count} tracked session file(s)"})
 
     ok = all(c["status"] != "FAIL" for c in checks)
-    return {"ok": ok, "plugin_root": str(root), "codex_home": str(c_home), "data_dir": str(d_dir), "checks": checks}
+    return {"ok": ok, "mode": mode, "plugin_root": str(root), "codex_home": str(c_home),
+            "data_dir": str(d_dir), "checks": checks}

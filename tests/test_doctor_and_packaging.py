@@ -15,21 +15,10 @@ class DoctorAndPackagingTests(IsolatedCETestCase):
             '[plugins."codex-enhanced@fixture"]\nenabled = true\n', encoding="utf-8",
         )
         (self.codex / "AGENTS.md").write_text("Local test fixture.\n", encoding="utf-8")
-        # Only replace native Codex discovery so the CLI cannot probe a host installation.
-        doctor_entry = """
-import runpy
-import sys
-from unittest.mock import patch
-
-scripts, cli, *args = sys.argv[1:]
-sys.path.insert(0, scripts)
-sys.argv = [cli, *args]
-with patch("ce.doctor.find_codex_binary", return_value=None):
-    runpy.run_path(cli, run_name="__main__")
-"""
-        result = self.run_python("-c", doctor_entry, SCRIPTS, CLI, "doctor", "--json")
+        result = self._isolated_doctor_cli("--json")
         report = json.loads(self.successful_stdout(result))
-        self.assertEqual(set(report), {"ok", "plugin_root", "codex_home", "data_dir", "checks"})
+        self.assertEqual(set(report), {"ok", "mode", "plugin_root", "codex_home", "data_dir", "checks"})
+        self.assertEqual(report["mode"], "observer")
         self.assertIs(report["ok"], True)
         self.assertEqual(Path(report["plugin_root"]), PLUGIN)
         self.assertEqual(Path(report["codex_home"]), self.codex)
@@ -42,6 +31,80 @@ with patch("ce.doctor.find_codex_binary", return_value=None):
         self.assertEqual(checks["codex_cli"]["status"], "WARN")
         self.assertEqual(checks["global_agents_md"]["status"], "INFO")
         self.assertFalse((self.data / ".write_probe").exists())
+
+    def test_doctor_distinguishes_registration_from_host_trust_and_runtime(self):
+        self._write_test_hook_bridge(self.codex / "hooks.json", "user-hooks")
+        for trust_record in (
+            "",
+            "[hooks.state.'/somewhere/else/hooks.json:Stop:0']\n"
+            'trusted_hash = "unrelated-approval"\n',
+        ):
+            with self.subTest(unrelated_approval=bool(trust_record)):
+                (self.codex / "config.toml").write_text(trust_record, encoding="utf-8")
+                checks = self._run_isolated_doctor()
+                registered = checks["user_hooks_bridge"]
+                self.assertEqual(registered["status"], "PASS")
+                self.assertEqual(registered["evidence"]["handlers"], 1)
+                self.assertEqual(registered["evidence"]["events"], ["SessionStart"])
+                self.assertIn("configuration only", registered["detail"])
+                self.assertEqual(checks["hook_trust"]["status"], "UNKNOWN")
+                self.assertIn("/hooks", checks["hook_trust"]["next_action"])
+                self.assertNotIn("unrelated-approval", json.dumps(checks))
+                self.assertEqual(checks["hook_runtime"]["status"], "UNKNOWN")
+
+    def test_doctor_separates_project_bridge_from_user_and_plugin_config(self):
+        project = self.root / "a-project"
+        self._write_test_hook_bridge(project / ".codex" / "hooks.json", "project-hooks")
+
+        report = json.loads(self.successful_stdout(self._isolated_doctor_cli("--project", project, "--json")))
+        checks = {check["name"]: check for check in report["checks"]}
+        self.assertEqual(checks["project_hooks_bridge"]["status"], "PASS")
+        self.assertEqual(checks["project_hooks_bridge"]["scope"], "project")
+        self.assertEqual(checks["project_hooks_bridge"]["evidence"]["handlers"], 1)
+        self.assertEqual(checks["user_hooks_bridge"]["status"], "INFO")
+        self.assertEqual(checks["codex_plugin_registration"]["status"], "INFO")
+        self.assertEqual(checks["hook_trust"]["status"], "UNKNOWN")
+        self.assertEqual(checks["hook_runtime"]["status"], "UNKNOWN")
+
+        text_report = self.successful_stdout(self._isolated_doctor_cli("--project", project)).decode("utf-8")
+        self.assertIn("[UNKNOWN] hook_trust", text_report)
+        self.assertIn("Next: Review the CE handlers", text_report)
+
+    def test_doctor_warns_when_hook_registration_cannot_be_read(self):
+        (self.codex / "hooks.json").write_text('{"hooks": [1, 2]}', encoding="utf-8")
+
+        checks = self._run_isolated_doctor()
+        self.assertEqual(checks["user_hooks_bridge"]["status"], "WARN")
+        self.assertIn("not verified", checks["user_hooks_bridge"]["detail"])
+
+    def _write_test_hook_bridge(self, path, source):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"hooks": {"SessionStart": [{"hooks": [{
+            "type": "command",
+            "command": f'python3 -I -B "/fixture/ce_hook.py" --source {source}',
+        }]}]}}), encoding="utf-8")
+
+    def _isolated_doctor_cli(self, *options):
+        # Only replace native Codex discovery so the CLI cannot probe a host installation.
+        doctor_entry = """
+import runpy
+import sys
+from unittest.mock import patch
+
+scripts, cli, *args = sys.argv[1:]
+sys.path.insert(0, scripts)
+sys.argv = [cli, *args]
+with patch("ce.doctor.find_codex_binary", return_value=None):
+    runpy.run_path(cli, run_name="__main__")
+"""
+        return self.run_python("-c", doctor_entry, SCRIPTS, CLI, "doctor", *options)
+
+    def _run_isolated_doctor(self):
+        from ce.doctor import run_doctor
+
+        with patch("ce.doctor.find_codex_binary", return_value=None):
+            report = run_doctor(self.codex, self.data)
+        return {check["name"]: check for check in report["checks"]}
 
     def test_stats_all_aggregates_real_hook_metrics(self):
         self.assertEqual(self.cli("stats", "--all")["session_count"], 0)
@@ -198,7 +261,7 @@ with patch("ce.doctor.find_codex_binary", return_value=None):
     def test_build_dist_produces_verified_versioned_archive_in_temp_copy(self):
         checkout = self.root / "checkout"
         excluded = shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo")
-        for directory in (".agents/plugins", "plugins/codex-enhanced", "scripts"):
+        for directory in (".agents/plugins", "plugins/codex-enhanced", "scripts", "docs"):
             shutil.copytree(REPO / directory, checkout / directory, ignore=excluded)
         for filename in ("LICENSE", "CHANGELOG.md", "README.md"):
             source = REPO / filename
@@ -220,22 +283,23 @@ with patch("ce.doctor.find_codex_binary", return_value=None):
 
         prefix = "plugins/codex-enhanced/"
         required = {
-            ".agents/plugins/marketplace.json", "LICENSE", "CHANGELOG.md",
+            ".agents/plugins/marketplace.json", "LICENSE", "CHANGELOG.md", "docs/CONFIGURATION.md",
             "scripts/build_dist.py", "scripts/install.ps1", "scripts/install.sh",
             *(prefix + name for name in (
                 "plugin.json", "hooks/hooks.json", "config/defaults.json", "assets/icon.png",
                 "assets/composer-icon.png", "scripts/ce_hook.py", "scripts/ce_cli.py",
-                "scripts/ce/completion.py", "scripts/ce/ledger.py",
+                "scripts/ce/completion.py", "scripts/ce/ledger.py", "scripts/ce/focus.py",
             )),
         }
         for skill in ("ce-setup", "ce-deliver", "ce-recover", "ce-doctor"):
-            required.update((f"{prefix}skills/{skill}/SKILL.md", f"{prefix}skills/{skill}/agents/openai.yaml"))
+            required.update((f"{prefix}manual-skills/{skill}/SKILL.md", f"{prefix}manual-skills/{skill}/agents/openai.yaml"))
         if (checkout / "README.md").is_file():
             required.add("README.md")
         with zipfile.ZipFile(archive) as package:
             self.assertIsNone(package.testzip())
             members = package.namelist()
             self.assertEqual(len(members), len(set(members)))
+            self.assertFalse(any(name.startswith(f"{prefix}skills/") for name in members))
             self.assertFalse(required.difference(members), required.difference(members))
             for name in members:
                 self.assertNotIn("__pycache__", name)

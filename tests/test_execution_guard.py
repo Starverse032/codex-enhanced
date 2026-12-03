@@ -1,8 +1,8 @@
-from _support import IsolatedCETestCase
+from _support import LegacyCETestCase
 from ce.config import load_config
 
 
-class ExecutionGuardTests(IsolatedCETestCase):
+class ExecutionGuardTests(LegacyCETestCase):
     CHECK = {"tool_name": "exec_command", "tool_input": {"cmd": "python -m unittest"}}
 
     def pre(self, tool, call_id, **fields):
@@ -90,7 +90,7 @@ class ExecutionGuardTests(IsolatedCETestCase):
         output = self.event(
             "PostToolUse", tool_name="exec_command", tool_use_id="missing-file",
             tool_input={"cmd": "python check_fixture.py"},
-            tool_response=f"Process exited with code 1\nOutput:\n{(raw_line + chr(10)) * 200}",
+            tool_response={"exit_code": 1, "output": (raw_line + chr(10)) * 200},
         )
         message = self.assert_context(output, "PostToolUse", "Inspect its first error")
         self.assertIn("correct the inputs", message)

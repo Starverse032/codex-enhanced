@@ -2,3 +2,5 @@ interface:
   display_name: "CE Deliver"
   short_description: "End-to-end delivery with Task Ledger tracking"
   default_prompt: "Deliver this task end-to-end with verified acceptance criteria"
+policy:
+  allow_implicit_invocation: false

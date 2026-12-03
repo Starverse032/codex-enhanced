@@ -2,3 +2,5 @@ interface:
   display_name: "CE Recover"
   short_description: "Recover from compaction, interrupts, or failure loops"
   default_prompt: "Inspect the current CE task state and recover from the failure"
+policy:
+  allow_implicit_invocation: false

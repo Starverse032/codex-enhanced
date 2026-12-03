@@ -107,6 +107,21 @@ def validate_config(cfg: Any) -> tuple[dict[str, Any], list[str]]:
     return merged, warnings
 
 
+def intervention_mode(cfg: dict[str, Any]) -> str:
+    """One explicit, typed switch; expanded old defaults never count as opt-in."""
+    return "legacy" if cfg["modules"].get("modelIntervention") is True else "observer"
+
+
+def hook_config(cfg: dict[str, Any]) -> dict[str, Any]:
+    """Suppress action branches, not factual observations or user preferences."""
+    if intervention_mode(cfg) == "legacy":
+        return cfg
+    modules = dict(cfg["modules"])
+    for name in ("intentEngine", "dynamicContext", "executionGuard", "completionGate"):
+        modules[name] = False
+    return {**cfg, "modules": modules}
+
+
 def load_config(explicit_data_dir: str | Path | None = None) -> tuple[dict[str, Any], list[str], Path]:
     """Load effective config from data_dir/config.json merged with defaults."""
     path = config_file(explicit_data_dir)

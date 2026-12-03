@@ -61,6 +61,12 @@ class IsolatedCETestCase(unittest.TestCase):
         env_patch.start()
         self.addCleanup(env_patch.stop)
 
+    def enable_legacy(self, config=None):
+        cfg = {**(config or {})}
+        cfg["modules"] = {**cfg.get("modules", {}), "modelIntervention": True}
+        self.data.mkdir(exist_ok=True)
+        (self.data / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
+
     def payload(self, event, **fields):
         return {
             "hook_event_name": event, "session_id": self.session_id,
@@ -131,3 +137,9 @@ class IsolatedCETestCase(unittest.TestCase):
         self.assertEqual(output["decision"], "block")
         self.assertIsInstance(output["reason"], str)
         self.assertIn(reason, output["reason"])
+
+
+class LegacyCETestCase(IsolatedCETestCase):
+    def setUp(self):
+        super().setUp()
+        self.enable_legacy()
