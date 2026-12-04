@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "codex-enhanced",
-  "version": "2.0.0-preview.2",
+  "version": "2.0.0-preview.4",
   "description": "Passive validation evidence and task ledger for Codex; legacy lifecycle intervention is explicit opt-in.",
   "author": {
     "name": "Starverse032",

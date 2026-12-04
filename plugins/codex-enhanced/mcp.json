@@ -1,0 +1,15 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "ce_evidence": {
+      "type": "stdio",
+      "command": "python",
+      "args": [
+        "-I",
+        "-B",
+        "${PLUGIN_ROOT}/scripts/ce_evidence_mcp.py",
+        "--native"
+      ]
+    }
+  }
+}

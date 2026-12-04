@@ -10,6 +10,8 @@ from .ledger import (
     session_transaction, short_text,
 )
 
+from .evidence_binding import observe as observe_evidence_call
+
 EVENTS = frozenset({
     "SessionStart", "UserPromptSubmit", "PreToolUse", "PermissionRequest", "PostToolUse",
     "PreModelRequest", "PostModelRequest", "SubagentStart", "SubagentStop", "PreCompact",
@@ -168,6 +170,8 @@ def dispatch(event_name: str, payload: dict, source: str = "unknown", explicit_d
         legacy = intervention_mode(configured) == "legacy"
         cfg = hook_config(configured)
         with session_transaction(payload["session_id"], explicit_data_dir) as session:
+            if source in {"plugin", "user-hooks"}:
+                observe_evidence_call(event_name, payload, session)
             if is_duplicate_event(session, event_name, payload,
                                   cfg["compatibility"]["dedupWindowSeconds"], source=source):
                 return {}

@@ -2,6 +2,15 @@
 
 All notable changes to Codex Enhanced (CE) are documented here.
 
+## [2.0.0-preview.4] - 2026-12-04 (pre-release)
+
+- Bundle the optional validation-evidence tool. Read only the native Codex caller’s exact task ledger, with no per-project registration or session ID entry.
+- Missing or mismatched native identity or tool observation returns unavailable. Observer hooks only record the exact scoped tool call; continuation and native approval policy are unchanged.
+
+## [2.0.0-preview.3] - 2026-12-04 (local preview)
+
+- Added a project- and task-scoped, optional read-only MCP evidence reader. The model chooses whether to call it; install and hooks do not register it or inject prompts.
+
 ## [2.0.0-preview.2] - 2026-12-03 (pre-release)
 
 - Added an optional read-only `task report --brief` view. It selects one outcome to check, one failure to narrow, or an existing result to inspect, rather than asking for a batch of tests.

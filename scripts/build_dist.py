@@ -26,6 +26,13 @@ def validate_package() -> str:
     assert (PLUGIN_DIR / "assets" / "composer-icon.png").is_file()
     assert (PLUGIN_DIR / "scripts" / "ce_hook.py").is_file()
     assert (PLUGIN_DIR / "scripts" / "ce_cli.py").is_file()
+    portable = json.loads((PLUGIN_DIR / "mcp.json").read_text(encoding="utf-8"))
+    assert set(portable["mcpServers"]) == {"ce_evidence"}
+    evidence = portable["mcpServers"]["ce_evidence"]
+    assert evidence["type"] == "stdio"
+    assert evidence["args"] == ["-I", "-B", "${PLUGIN_ROOT}/scripts/ce_evidence_mcp.py", "--native"]
+    assert (PLUGIN_DIR / "scripts" / "ce_evidence_mcp.py").is_file()
+    assert (PLUGIN_DIR / "scripts" / "ce" / "evidence_binding.py").is_file()
     assert not (PLUGIN_DIR / "skills").exists(), "automatic CE skill directory"
     assert "onboardingSkill" not in manifest.get("extensions", {}).get("com.openai", {}), "automatic CE onboarding"
     for skill in ("ce-setup", "ce-deliver", "ce-recover", "ce-doctor"):

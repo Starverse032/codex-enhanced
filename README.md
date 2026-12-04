@@ -2,7 +2,7 @@
   <img src="plugins/codex-enhanced/assets/icon.svg" alt="Codex Enhanced" width="96" height="96">
 </p>
 
-# Codex Enhanced · 2.0.0-preview.2
+# Codex Enhanced · 2.0.0-preview.4
 
 **默认只观察，不催测试。** CE 的本地 Hook 记录任务、工作范围、验收证据和宿主上报的用量。观察模式每次返回空对象，不添加提示、不改写或拦截命令、不发起测试、模型调用或续跑。原生权限、GPT 自选的检查和项目 CI 均不变；CE 不能承诺模型自行做多少测试或固定节省多少额度。本版本是预发布版，不替代稳定版。安装包和校验值见 [Releases](https://github.com/Starverse032/codex-enhanced/releases)。
 
@@ -83,3 +83,18 @@ CE 对旧技能缓存只读审计，不主动删旧文件。原生 Codex 安装�
 - [Gemini (Google / Antigravity)](https://github.com/apps/gemini-code-assist) — 架构、CLI 与集成验证
 
 [MIT](LICENSE)
+
+## 自动关联验证简报（v2.0.0-preview.4）
+
+[下载本次 GitHub 预览版](https://github.com/Starverse032/codex-enhanced/releases/tag/v2.0.0-preview.4)。
+
+启用插件后，Codex 从插件发现只读简报工具。无需项目级 MCP 配置，也无需填写任务或会话 ID。 Windows 若原生插件未加载附带的 Hook，请用压缩包自带的安装程序一次性注册 CE 用户级 Hook：
+
+    powershell -File .\\scripts\\install.ps1 -RegisterUserHooks
+若升级时提示同名本地 Marketplace 已从不同来源添加，先备份 Codex 的 config.toml 与 hooks.json，再用 codex plugin marketplace remove codex-enhanced-local 仅移除 CE 的旧市场注册，随后重跑上面的安装命令。不要删除 CE 的数据目录。
+
+若 Codex 要求信任插件 Hook 或授权工具，按原生提示处理；CE 不配置或替用户批准权限。
+
+工具只信任 Codex 原生调用携带的当前会话信息，并和已信任的 CE Hook 观察到的本次工具调用核对，之后才读取该线程在 CE 插件数据目录中的记录。缺少可信身份、身份不一致、没有记录时返回“不可用”。多个窗口共享目录也不会靠最近任务猜测会话。不额外安装 Skill，不向未选用简报的轮次塞入提示词；检查和旧版续跑保持独立。
+
+简报不启动、取消或跳过测试。“当前”指 CE 任务的验收记录版本，并非 Git 提交等同。本预览已在 Windows 验证；本地 Python 3.10+ 的 python 命令须可用。需要手动只读查询时，仍可使用 `task report --brief`。
