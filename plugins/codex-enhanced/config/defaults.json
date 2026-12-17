@@ -1,110 +1,17 @@
 {
-  "preset": "balanced",
-  "modules": {
-    "modelIntervention": false,
-    "intentEngine": true,
-    "dynamicContext": true,
-    "completionGate": true,
-    "executionGuard": true,
-    "taskLedger": true,
-    "efficiencyMonitor": true,
-    "subagentCompat": true,
-    "nativeGoalCompat": true
+  "antigravity": {
+    "backend": "auto",
+    "model": "",
+    "effort": "",
+    "mode": "",
+    "sandbox": false,
+    "maxParallelRuns": 10,
+    "defaultTimeoutSeconds": 900,
+    "stateDir": "",
+    "bridgeDir": ""
   },
-  "limits": {
-    "maxContinuations": 3,
-    "delegatedMaxContinuations": 0,
-    "delegatedExecMaxContinuations": 1,
-    "maxConsecutiveFailures": 3,
-    "maxTaskMinutes": 45,
-    "maxIdenticalFailedRetries": 3,
-    "maxRedundantReads": 3,
-    "maxPollingLoops": 5,
-    "retentionDays": 14,
-    "maxContextChars": 1800
-  },
-  "completion": {
-    "requireVerificationAfterEdits": true,
-    "blockOnPendingTaskLedger": true,
-    "blockOnUnfinishedSubagents": true,
-    "blockOnFailingVerification": true,
-    "blockOnExplicitPartialProgress": true
-  },
-  "guard": {
-    "blockRepeatFailures": true,
-    "nudgeRedundantReads": true,
-    "nudgePollingLoops": true
-  },
-  "compatibility": {
-    "detectNativeGoalSqlite": true,
-    "dedupWindowSeconds": 2.0
-  },
-  "presets": {
-    "light": {
-      "modules": {
-        "intentEngine": true,
-        "dynamicContext": true,
-        "completionGate": false,
-        "executionGuard": true,
-        "taskLedger": false,
-        "efficiencyMonitor": true,
-        "subagentCompat": true,
-        "nativeGoalCompat": true
-      },
-      "limits": {
-        "maxContinuations": 0
-      },
-      "completion": {
-        "requireVerificationAfterEdits": false,
-        "blockOnExplicitPartialProgress": false
-      },
-      "guard": {
-        "blockRepeatFailures": false
-      }
-    },
-    "balanced": {
-      "modules": {
-        "intentEngine": true,
-        "dynamicContext": true,
-        "completionGate": true,
-        "executionGuard": true,
-        "taskLedger": true,
-        "efficiencyMonitor": true,
-        "subagentCompat": true,
-        "nativeGoalCompat": true
-      },
-      "limits": {
-        "maxContinuations": 3
-      },
-      "completion": {
-        "requireVerificationAfterEdits": true,
-        "blockOnExplicitPartialProgress": true
-      },
-      "guard": {
-        "blockRepeatFailures": true
-      }
-    },
-    "persistent": {
-      "modules": {
-        "intentEngine": true,
-        "dynamicContext": true,
-        "completionGate": true,
-        "executionGuard": true,
-        "taskLedger": true,
-        "efficiencyMonitor": true,
-        "subagentCompat": true,
-        "nativeGoalCompat": true
-      },
-      "limits": {
-        "maxContinuations": 5
-      },
-      "completion": {
-        "requireVerificationAfterEdits": true,
-        "blockOnExplicitPartialProgress": true
-      },
-      "guard": {
-        "blockRepeatFailures": true
-      }
-    }
+  "logging": {
+    "level": "info",
+    "redactSensitive": true
   }
 }

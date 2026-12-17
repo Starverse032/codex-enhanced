@@ -1,6 +1,4 @@
 param(
-    [switch]$RegisterUserHooks,
-    [string]$RegisterProjectHooks = "",
     [string]$UnregisterProjectHooks = "",
     [string]$CodexHome = "",
     [switch]$Uninstall,
@@ -17,8 +15,6 @@ if ($Uninstall) {
     if ($UnregisterProjectHooks) { $ArgsList += @("--unregister-project-hooks", $UnregisterProjectHooks) }
 } else {
     $ArgsList += "install"
-    if ($RegisterUserHooks) { $ArgsList += "--register-user-hooks" }
-    if ($RegisterProjectHooks) { $ArgsList += @("--register-project-hooks", $RegisterProjectHooks) }
 }
 if ($CodexHome) { $ArgsList += @("--codex-home", $CodexHome) }
 if ($DryRun) { $ArgsList += "--dry-run" }

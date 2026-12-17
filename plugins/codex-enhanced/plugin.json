@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "codex-enhanced",
-  "version": "2.0.0-preview.4",
-  "description": "Passive validation evidence and task ledger for Codex; legacy lifecycle intervention is explicit opt-in.",
+  "version": "3.0.0-preview.1",
+  "description": "Pure-tool Antigravity subagent bridge, session reader, Desktop sync, and Google Material 3 monitor UI for Codex.",
   "author": {
     "name": "Starverse032",
     "url": "https://github.com/Starverse032"
@@ -12,20 +12,19 @@
   "license": "MIT",
   "keywords": [
     "codex",
-    "harness",
-    "hooks",
-    "completion-gate",
-    "execution-guard",
-    "task-ledger",
-    "productivity"
+    "antigravity",
+    "mcp",
+    "subagent",
+    "bridge",
+    "mcp-apps"
   ],
   "extensions": {
     "com.openai": {
-      "hooks": "./hooks/hooks.json",
+      "requires_local_executor": true,
       "interface": {
         "displayName": "Codex Enhanced",
-        "shortDescription": "Observe checks and task evidence without steering Codex",
-        "longDescription": "Records scoped validation evidence and task state. Observer is the default; it neither adds model context nor starts, rewrites, or blocks commands. Legacy intervention requires explicit opt-in.",
+        "shortDescription": "Run Antigravity subagents, read sessions, and monitor runs",
+        "longDescription": "Pure-tool bidirectional bridge enabling Codex to run Antigravity subagents, sync conversations with Antigravity Desktop via official Sidecar or agy CLI, read Antigravity transcripts, and inspect runs in a Material 3 sidebar UI. Contains zero built-in prompts or lifecycle hooks.",
         "developerName": "Starverse032",
         "category": "Developer Tools",
         "capabilities": [
@@ -34,7 +33,7 @@
           "Write"
         ],
         "websiteURL": "https://github.com/Starverse032/codex-enhanced",
-        "brandColor": "#0F766E",
+        "brandColor": "#1A73E8",
         "composerIcon": "./assets/composer-icon.png",
         "logo": "./assets/icon.png"
       }

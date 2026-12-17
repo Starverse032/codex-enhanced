@@ -2,6 +2,13 @@
 
 All notable changes to Codex Enhanced (CE) are documented here.
 
+## [3.0.0-preview.1] - 2026-12-17 (pre-release)
+
+- **Pure-Tool Architecture (Zero Hooks & Zero Prompts)**: Removed `hooks/`, `manual-skills/`, `ce_hook.py`, `ce_evidence_mcp.py`, and all prompt-injection / execution-guard / stop-gate modules. Added `requires_local_executor: true` in `plugin.json`. Install and uninstall automatically clean up legacy `ce_hook.py` entries from `$CODEX_HOME/hooks.json`.
+- **Antigravity Subagent Tools**: Added stdio MCP server `antigravity` (`antigravity_run`, `antigravity_start`, `antigravity_wait`, `antigravity_status`, `antigravity_cancel`, `antigravity_list_sessions`, `antigravity_read_session`, `antigravity_doctor`) with verbatim prompt passthrough.
+- **Official Desktop Sync & CLI Fallback**: Added `desktop-sidecar` backend (communicating via `~/.agent-bridge/bridge-v1.sqlite3` with Antigravity Efficiency's official Sidecar) and official `agy --input-format stream-json --output-format stream-json` fallback.
+- **Google Material Design 3 Sidebar UI**: Added `antigravity_sidebar` (`openai/ui` `global`) and `antigravity_panel` (`openai/ui` `thread`) backed by `ui://codex-enhanced/antigravity-monitor.html` with full session timeline, transcript reading, and follow-up composer.
+
 ## [2.0.0-preview.4] - 2026-12-04 (pre-release)
 
 - Bundle the optional validation-evidence tool. Read only the native Codex caller’s exact task ledger, with no per-project registration or session ID entry.

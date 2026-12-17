@@ -1,0 +1,879 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Antigravity 子 Agent 监控</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --canvas-bg: #131314;
+    --sidebar-bg: #1e1f20;
+    --surface-1: #282a2c;
+    --surface-hover: #303235;
+    --surface-active: #004a77;
+    --surface-active-soft: rgba(138, 180, 248, 0.16);
+    --bubble-user-bg: #282a2c;
+    --bd-subtle: #3c4043;
+    --bd-strong: #5f6368;
+    --fg-1: #e3e3e3;
+    --fg-2: #c4c7c5;
+    --fg-3: #8e918f;
+    --accent: #8ab4f8;
+    --accent-fg: #062e6f;
+    --ok-fg: #81c995;
+    --warn-fg: #fdd663;
+    --err-fg: #f28b82;
+    --g-blue: #4285f4;
+    --g-red: #ea4335;
+    --g-yellow: #fbbc04;
+    --g-green: #34a853;
+    --sans: var(--font-sans, "Google Sans", "Google Sans Text", Roboto, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif);
+    --mono: var(--font-mono, "JetBrains Mono", ui-monospace, "Cascadia Code", Consolas, monospace);
+  }
+  :root[data-theme="light"] {
+    color-scheme: light;
+    --canvas-bg: #ffffff;
+    --sidebar-bg: #f0f4f9;
+    --surface-1: #f8f9fa;
+    --surface-hover: #e3e9f0;
+    --surface-active: #d3e3fd;
+    --surface-active-soft: #d3e3fd;
+    --bubble-user-bg: #e9eef6;
+    --bd-subtle: #dadce0;
+    --bd-strong: #bdc1c6;
+    --fg-1: #1f1f1f;
+    --fg-2: #444746;
+    --fg-3: #5f6368;
+    --accent: #1a73e8;
+    --accent-fg: #ffffff;
+    --ok-fg: #1e8e3e;
+    --warn-fg: #b06000;
+    --err-fg: #d93025;
+  }
+  *, *::before, *::after { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; }
+  body {
+    background: var(--canvas-bg);
+    color: var(--fg-1);
+    font: 14px/1.55 var(--sans);
+    -webkit-font-smoothing: antialiased;
+  }
+  button, select, textarea, input { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  button:disabled { cursor: default; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+  .icon { display: inline-block; width: 16px; height: 16px; flex: none; vertical-align: -3px; }
+  .icon-btn, .ghost-action, .bubble-toggle, .mobile-back, .scope-pill-btn, .text-action {
+    background: none; border: 0; border-radius: 999px; color: var(--fg-2); transition: background-color 140ms ease, color 140ms ease;
+  }
+  .icon-btn, .ghost-action { padding: 5px 8px; }
+  .icon-btn { min-width: 32px; min-height: 32px; display: inline-grid; place-items: center; }
+  .icon-btn:hover, .ghost-action:hover, .bubble-toggle:hover, .mobile-back:hover, .scope-pill-btn:hover, .text-action:hover {
+    background: var(--surface-hover); color: var(--fg-1);
+  }
+
+  .app { display: flex; width: 100%; height: 100%; min-height: 0; }
+  .sidebar {
+    width: 256px; flex: 0 0 256px; display: flex; flex-direction: column; min-width: 0;
+    background: var(--sidebar-bg); border-right: 1px solid var(--bd-subtle);
+  }
+  .sidebar-head {
+    min-height: 54px; display: flex; gap: 8px; align-items: center; justify-content: space-between;
+    padding: 10px 12px 6px 16px;
+  }
+  .sidebar-brand { display: flex; align-items: center; gap: 10px; font-weight: 500; font-size: 15px; letter-spacing: -0.01em; }
+  .brand-sparkle { width: 20px; height: 20px; flex: none; }
+  .scope-bar { padding: 0 12px 8px; }
+  .scope-pill-btn {
+    display: flex; width: 100%; min-height: 32px; align-items: center; padding: 4px 10px; gap: 8px;
+    text-align: left; font-size: 12px; background: var(--surface-1); border: 1px solid var(--bd-subtle);
+  }
+  #scopeText { color: var(--fg-1); flex: 1; font-weight: 500; }
+  #scopeCount { color: var(--fg-3); font-variant-numeric: tabular-nums; }
+  .search-wrap {
+    margin: 0 12px 10px; min-height: 34px; display: flex; gap: 4px; align-items: center;
+    padding: 0 6px; border: 1px solid var(--bd-subtle); border-radius: 999px; background: var(--canvas-bg);
+  }
+  .search-wrap:focus-within { border-color: var(--accent); }
+  .search-wrap .icon-btn { min-width: 28px; min-height: 28px; padding: 3px; }
+  .search-input { min-width: 0; width: 100%; padding: 4px 2px; border: 0; outline: none; background: none; font-size: 12px; }
+  .search-input:focus-visible { outline: 0; }
+  .search-input::placeholder, .composer-input::placeholder { color: var(--fg-3); }
+  .search-input::-webkit-search-cancel-button { display: none; }
+
+  .sidebar-section-label {
+    min-height: 28px; display: flex; align-items: center; justify-content: space-between;
+    padding: 4px 16px; font-size: 11px; font-weight: 500; color: var(--fg-3);
+  }
+  .session-list { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 0 8px 8px; }
+  .project-list { margin: 0 0 8px; }
+  .project-heading {
+    display: flex; align-items: center; gap: 7px; width: 100%; min-width: 0; min-height: 32px;
+    padding: 4px 8px; border: 0; border-radius: 999px; background: none; text-align: left;
+    color: var(--fg-2); font-size: 12px; font-weight: 500;
+  }
+  .project-heading:hover { background: var(--surface-hover); }
+  .project-heading .project-label, .row-title, .topbar-title, .topbar-lane {
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0;
+  }
+  .project-rows { padding: 0; margin: 2px 0 0; }
+  .session-row {
+    display: flex; width: 100%; align-items: center; gap: 9px; min-height: 36px; padding: 5px 12px 5px 18px;
+    text-align: left; border: 0; border-radius: 999px; background: none; color: var(--fg-2);
+    transition: background-color 140ms ease, color 140ms ease;
+  }
+  .session-row:hover { background: var(--surface-hover); color: var(--fg-1); }
+  .session-row.selected { background: var(--surface-active-soft); color: var(--fg-1); font-weight: 500; }
+  .row-title { flex: 1; font-size: 13px; }
+  .row-state { font-size: 11px; color: var(--fg-3); flex: none; }
+  .g-dot {
+    width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--fg-3); opacity: 0.45;
+  }
+  .status-running .g-dot {
+    background: var(--accent); opacity: 1;
+    box-shadow: 0 0 0 3px rgba(138, 180, 248, 0.25);
+    animation: gpulse 1.5s ease-in-out infinite;
+  }
+  .status-new .g-dot { background: var(--ok-fg); opacity: 1; }
+  .status-error .g-dot, .status-error .row-state { background: var(--err-fg); color: var(--err-fg); opacity: 1; }
+  .status-error .row-state { background: none; }
+  @keyframes gpulse { 0%, 100% { transform: scale(1); opacity: 1; } 50% { transform: scale(0.82); opacity: 0.65; } }
+
+  .sidebar-foot {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px; min-height: 36px;
+    padding: 6px 14px; border-top: 1px solid var(--bd-subtle); color: var(--fg-3); font-size: 11px;
+  }
+  .sync-pill { display: inline-flex; align-items: center; gap: 6px; }
+  .sync-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--fg-3); }
+  .sync-dot.online { background: var(--g-green); }
+
+  .main-pane { min-width: 0; flex: 1; display: flex; flex-direction: column; background: var(--canvas-bg); }
+  .chat-topbar {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "identity actions";
+    align-items: start; gap: 8px 8px; min-height: 62px; padding: 12px 20px; border-bottom: 1px solid var(--bd-subtle);
+  }
+  .topbar-identity { grid-area: identity; min-width: 0; }
+  .topbar-title { margin: 0; font-size: 18px; font-weight: 500; line-height: 1.3; letter-spacing: -0.01em; }
+  .topbar-meta {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 4px 0 0;
+    min-height: 18px; font-size: 12px; color: var(--fg-3);
+  }
+  .topbar-chip {
+    display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; border-radius: 999px;
+    background: var(--surface-1); border: 1px solid var(--bd-subtle); color: var(--fg-2); font-size: 11px;
+  }
+  .topbar-chip.synced { border-color: rgba(52, 168, 83, 0.4); color: var(--ok-fg); }
+  .topbar-actions { grid-area: actions; min-width: 0; }
+  .mobile-back {
+    display: none; grid-area: back; min-height: 32px; align-items: center; gap: 4px;
+    width: max-content; padding: 3px 8px; font-size: 13px;
+  }
+  .overflow-menu { position: relative; }
+  .overflow-menu summary, .evidence-row { list-style: none; cursor: pointer; }
+  .overflow-menu summary::-webkit-details-marker, .evidence-row::-webkit-details-marker { display: none; }
+  .overflow-menu[open] summary { background: var(--surface-hover); }
+  .menu-panel {
+    position: absolute; right: 0; top: calc(100% + 6px); z-index: 4; min-width: 172px;
+    background: var(--sidebar-bg); border: 1px solid var(--bd-subtle); border-radius: 14px;
+    padding: 6px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+  }
+  .menu-panel button {
+    display: flex; align-items: center; gap: 8px; width: 100%; min-height: 34px; padding: 4px 10px;
+    border: 0; border-radius: 8px; background: none; text-align: left; white-space: nowrap; font-size: 12px;
+  }
+  .menu-panel button:hover { background: var(--surface-hover); }
+  .menu-panel .danger { color: var(--err-fg); }
+
+  .g-progress-bar {
+    height: 2px; width: 100%;
+    background: linear-gradient(90deg, var(--g-blue), var(--g-red), var(--g-yellow), var(--g-green), var(--g-blue));
+    background-size: 200% 100%;
+    animation: gbar 1.8s linear infinite;
+  }
+  @keyframes gbar { 0% { background-position: 0% 0%; } 100% { background-position: 200% 0%; } }
+
+  .connection-note { color: var(--warn-fg); padding: 6px 20px; border-bottom: 1px solid var(--bd-subtle); font-size: 12px; }
+  .chat-scroll { min-height: 0; flex: 1; overflow: auto; overscroll-behavior: contain; padding: 20px 24px; }
+  .turn-block { display: flex; flex-direction: column; gap: 14px; width: 100%; max-width: 760px; margin: 0 auto 28px; min-width: 0; }
+  .delegation-wrap { flex: none; align-self: flex-end; max-width: 84%; min-width: 0; text-align: right; }
+  .delegation-bubble {
+    display: inline-block; padding: 10px 16px; text-align: left; color: var(--fg-1);
+    background: var(--bubble-user-bg); border-radius: 20px 20px 6px 20px; overflow-wrap: anywhere; font-size: 13.5px;
+  }
+  .delegation-body.clamped { max-height: 112px; overflow: hidden; }
+  .bubble-toggle { margin-top: 4px; padding: 2px 8px; font-size: 11px; }
+  .msg-meta, .reply-footer {
+    display: flex; justify-content: flex-end; align-items: center; gap: 8px;
+    font-size: 11px; color: var(--fg-3); margin-top: 4px;
+  }
+  .reply-footer { justify-content: space-between; min-height: 20px; }
+  .reply-footer .ghost-action { padding: 2px 8px; font-size: 11px; }
+  .turn-rule { border-bottom: 1px solid var(--bd-subtle); }
+
+  .evidence-block { min-width: 0; }
+  .evidence-row {
+    width: 100%; background: none; color: var(--fg-2); border: 0; padding: 6px 8px;
+    display: flex; align-items: center; gap: 8px; text-align: left; min-height: 34px; border-radius: 12px; font-size: 12.5px;
+  }
+  .evidence-row:hover { background: var(--surface-1); color: var(--fg-1); }
+  .evidence-row > .evidence-label { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  details[open] > .evidence-row > .chevron { transform: rotate(90deg); }
+  .tool-details { padding: 2px 4px 8px 24px; }
+  .step-item { border-bottom: 1px solid var(--bd-subtle); }
+  .step-item:last-child { border: 0; }
+  .step-head {
+    display: flex; align-items: center; gap: 8px; width: 100%; min-height: 32px; background: none; border: 0;
+    color: var(--fg-2); text-align: left; font-size: 12px; padding: 3px 2px;
+  }
+  .step-head .step-sum { flex: 1; min-width: 0; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
+  .step-detail, .code-block {
+    overflow: auto; background: var(--surface-1); border: 1px solid var(--bd-subtle);
+    padding: 8px 10px; border-radius: 10px; color: var(--fg-2); white-space: pre; font: 11.5px/1.5 var(--mono);
+  }
+  .step-detail { margin: 2px 0 8px; max-height: 180px; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+  .assistant-row { display: flex; gap: 12px; align-items: flex-start; }
+  .assistant-avatar { width: 22px; height: 22px; flex: none; margin-top: 2px; }
+  .assistant-body { flex: 1; min-width: 0; }
+  .codex-reply-pending { display: flex; align-items: center; gap: 8px; color: var(--fg-3); font-size: 12.5px; }
+  .reply-err { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; color: var(--err-fg); }
+  .evidence-items { margin: 4px 0 0; padding: 2px 4px 6px 24px; list-style: none; color: var(--fg-2); font-size: 12px; }
+  .evidence-items li { margin: 3px 0; overflow-wrap: anywhere; }
+  .evidence-item { padding: 2px 6px; border: 0; background: none; color: inherit; border-radius: 6px; text-align: left; }
+  .evidence-item:hover { background: var(--surface-hover); color: var(--accent); }
+
+  .md { min-width: 0; overflow-wrap: anywhere; }
+  .md p, .md ul, .md ol, .md h1, .md h2, .md h3 { margin: 0 0 8px; }
+  .md :last-child { margin-bottom: 0; }
+  .md h1, .md h2, .md h3 { font-size: inherit; font-weight: 600; }
+  .md ul, .md ol { padding-inline-start: 20px; }
+  .md .inline { border-radius: 6px; background: var(--surface-1); padding: 1px 5px; font: 12px var(--mono); }
+  .md-link { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+
+  .composer-shell { flex: none; padding: 6px 20px 16px; }
+  .composer-box {
+    display: flex; flex-direction: column; gap: 6px; max-width: 760px; margin: auto;
+    padding: 10px 12px 8px 16px; border: 1px solid var(--bd-subtle); border-radius: 24px;
+    background: var(--sidebar-bg); transition: border-color 140ms ease;
+  }
+  .composer-box:focus-within { border-color: var(--accent); }
+  .composer-box.disabled { opacity: 0.65; }
+  .composer-input {
+    display: block; resize: none; min-height: 24px; max-height: 120px; width: 100%; border: 0; outline: 0; padding: 0;
+    background: none; font-size: 13.5px; line-height: 1.5;
+  }
+  .composer-input:focus-visible { outline: 0; }
+  .composer-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .composer-bar-left, .composer-bar-right { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .composer-select {
+    border: 1px solid var(--bd-subtle); border-radius: 999px; padding: 3px 10px;
+    background: var(--canvas-bg); color: var(--fg-2); font-size: 11.5px;
+  }
+  .composer-hint, .composer-model-tag { color: var(--fg-3); font-size: 11.5px; }
+  .composer-send-btn {
+    display: inline-grid; place-items: center; flex: none; border: 0; width: 34px; height: 34px;
+    border-radius: 50%; background: var(--accent); color: var(--accent-fg);
+  }
+  .composer-send-btn:disabled { background: var(--surface-hover); color: var(--fg-3); }
+
+  .empty-state {
+    display: flex; flex-direction: column; gap: 8px; align-items: flex-start; justify-content: center;
+    padding: 24px 12px; color: var(--fg-3); max-width: 760px; margin: 0 auto;
+  }
+  .empty-title { color: var(--fg-1); font-weight: 500; font-size: 15px; }
+  .empty-desc { font-size: 13px; }
+
+  .toast {
+    position: fixed; z-index: 8; bottom: 14px; right: 14px; padding: 8px 14px;
+    border-radius: 999px; background: var(--fg-1); color: var(--canvas-bg); font-size: 12px;
+    opacity: 0; pointer-events: none; transition: opacity 150ms ease;
+  }
+  .toast.show { opacity: 1; }
+
+  @media (max-width: 759px) {
+    .sidebar { width: 100%; flex: 1 1 auto; border-right: 0; }
+    .app[data-narrow-view="chat"] .sidebar, .app[data-narrow-view="list"] .main-pane { display: none; }
+    .chat-topbar { grid-template-areas: "back actions" "identity identity"; padding: 8px 14px 10px; }
+    .mobile-back { display: inline-flex; }
+    .chat-scroll { padding: 14px; }
+    .delegation-wrap { max-width: 94%; }
+    .composer-shell { padding: 6px 12px 12px; }
+  }
+</style>
+</head>
+<body>
+<div class="app" id="appRoot" data-narrow-view="list">
+  <aside class="sidebar" aria-label="Antigravity 子任务列表">
+    <div class="sidebar-head">
+      <div class="sidebar-brand">
+        <svg class="brand-sparkle" viewBox="0 0 24 24" aria-hidden="true">
+          <defs>
+            <linearGradient id="gSparkle" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stop-color="#4285F4" />
+              <stop offset="35%" stop-color="#EA4335" />
+              <stop offset="68%" stop-color="#FBBC04" />
+              <stop offset="100%" stop-color="#34A853" />
+            </linearGradient>
+          </defs>
+          <path fill="url(#gSparkle)" d="M12 2c.6 5 4.4 9.4 10 10-5.6.6-9.4 5-10 10-.6-5-4.4-9.4-10-10 5.6-.6 9.4-5 10-10Z" />
+        </svg>
+        <span>Antigravity</span>
+      </div>
+      <button class="icon-btn" id="autoRefreshBtn" type="button" title="自动刷新" aria-label="切换自动刷新">
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+      </button>
+    </div>
+    <div class="scope-bar">
+      <button class="scope-pill-btn" id="scopeToggleBtn" type="button" title="切换显示范围">
+        <span id="scopeText">当前 Codex 会话</span>
+        <span id="scopeCount">0</span>
+        <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="m8 10 4 4 4-4"/></svg>
+      </button>
+    </div>
+    <div class="search-wrap" role="search">
+      <button class="icon-btn" id="searchToggleBtn" type="button" aria-label="搜索"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/></svg></button>
+      <input class="search-input" id="searchInput" type="search" aria-label="搜索子任务" placeholder="搜索标题、分工、会话" />
+      <button class="icon-btn" id="searchClearBtn" type="button" aria-label="清除搜索" hidden><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="m7 7 10 10m0-10L7 17"/></svg></button>
+    </div>
+    <div class="sidebar-section-label"><span id="listSectionLabel">项目</span><span id="listUpdatedAt"></span></div>
+    <div class="session-list" id="sessionList"></div>
+    <div class="sidebar-foot">
+      <span class="sync-pill"><span class="sync-dot" id="syncDot"></span><span id="syncText">检查同步中</span></span>
+      <span id="activeConvHint"></span>
+    </div>
+  </aside>
+
+  <section class="main-pane" aria-label="Antigravity 会话详情">
+    <header class="chat-topbar">
+      <button class="mobile-back" id="mobileBackBtn" type="button"><svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="m14 6-6 6 6 6"/></svg>列表</button>
+      <div class="topbar-identity">
+        <h1 class="topbar-title" id="topbarTitle">Antigravity 子 Agent</h1>
+        <div class="topbar-meta" id="topbarMeta"></div>
+      </div>
+      <div class="topbar-actions" id="topbarActions"></div>
+    </header>
+    <div class="g-progress-bar" id="activeProgressBar" hidden></div>
+    <div class="connection-note" id="connectionNote" role="status" hidden></div>
+    <div class="chat-scroll" id="chatScroll" tabindex="0"></div>
+    <div class="composer-shell" id="composerShell">
+      <div class="composer-box disabled" id="composerBox">
+        <textarea class="composer-input" id="composerInput" rows="1" placeholder="向当前 Antigravity 子 Agent 发送后续指令" disabled></textarea>
+        <div class="composer-bar">
+          <div class="composer-bar-left">
+            <select class="composer-select" id="composerBackendSelect" aria-label="执行通道" disabled>
+              <option value="auto">自动（优先桌面同步）</option>
+              <option value="desktop">桌面端 Sidecar</option>
+              <option value="cli">agy CLI</option>
+            </select>
+            <span class="composer-hint" id="composerHint"></span>
+          </div>
+          <div class="composer-bar-right">
+            <span class="composer-model-tag" id="composerModelTag"></span>
+            <button type="button" class="composer-send-btn" id="composerSendBtn" aria-label="发送" disabled>
+              <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 18V6m-5 5 5-5 5 5"/></svg>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+</div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<!--__EXT_APPS_SDK__-->
+
+<script>
+(function () {
+  const sdk = window.__MCP_EXT_APPS__;
+  const app = new sdk.App({ name: 'Antigravity Monitor', version: '3.0.0-preview.1' }, {});
+  const ANY_SCHEMA = { '~standard': { version: 1, vendor: 'codex-enhanced', validate: (value) => ({ value }) } };
+
+  const state = {
+    scope: 'current',
+    search: '',
+    autoRefresh: true,
+    snapshot: null,
+    detail: null,
+    selectedRunDir: '',
+    selectedConvId: '',
+    drafts: new Map(),
+    collapsedProjects: new Set(),
+    expandedPrompts: new Set(),
+    capabilities: {},
+    booted: false,
+    inFlightRead: false,
+    layout: 'list',
+    timer: null,
+  };
+
+  const els = {
+    root: document.getElementById('appRoot'),
+    autoRefreshBtn: document.getElementById('autoRefreshBtn'),
+    scopeToggleBtn: document.getElementById('scopeToggleBtn'),
+    scopeText: document.getElementById('scopeText'),
+    scopeCount: document.getElementById('scopeCount'),
+    searchToggleBtn: document.getElementById('searchToggleBtn'),
+    searchClearBtn: document.getElementById('searchClearBtn'),
+    searchInput: document.getElementById('searchInput'),
+    listUpdatedAt: document.getElementById('listUpdatedAt'),
+    sessionList: document.getElementById('sessionList'),
+    syncDot: document.getElementById('syncDot'),
+    syncText: document.getElementById('syncText'),
+    activeConvHint: document.getElementById('activeConvHint'),
+    mobileBackBtn: document.getElementById('mobileBackBtn'),
+    topbarTitle: document.getElementById('topbarTitle'),
+    topbarMeta: document.getElementById('topbarMeta'),
+    topbarActions: document.getElementById('topbarActions'),
+    activeProgressBar: document.getElementById('activeProgressBar'),
+    connectionNote: document.getElementById('connectionNote'),
+    chatScroll: document.getElementById('chatScroll'),
+    composerShell: document.getElementById('composerShell'),
+    composerBox: document.getElementById('composerBox'),
+    composerInput: document.getElementById('composerInput'),
+    composerBackendSelect: document.getElementById('composerBackendSelect'),
+    composerHint: document.getElementById('composerHint'),
+    composerModelTag: document.getElementById('composerModelTag'),
+    composerSendBtn: document.getElementById('composerSendBtn'),
+    toast: document.getElementById('toast'),
+  };
+
+  function esc(val) {
+    return String(val == null ? '' : val)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function showToast(msg) {
+    els.toast.textContent = msg;
+    els.toast.classList.add('show');
+    clearTimeout(showToast._t);
+    showToast._t = setTimeout(() => els.toast.classList.remove('show'), 2200);
+  }
+
+  function fmtClock(ts) {
+    if (!ts) return '';
+    const d = new Date(Number(ts) * 1000);
+    return Number.isNaN(d.getTime()) ? '' : d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  }
+
+  function applyHostContext(ctx) {
+    if (!ctx) return;
+    const theme = ctx.theme === 'light' ? 'light' : 'dark';
+    document.documentElement.dataset.theme = theme;
+    if (sdk.applyDocumentTheme) sdk.applyDocumentTheme(theme);
+    const rects = ctx['openai/occludingRects'];
+    if (Array.isArray(rects) && rects.length) {
+      const bottom = rects.reduce((acc, r) => Math.max(acc, Number(r.height || 0) + 12), 16);
+      els.composerShell.style.paddingBottom = `${Math.min(180, bottom)}px`;
+    } else {
+      els.composerShell.style.paddingBottom = '';
+    }
+  }
+
+  function selectionKey() {
+    return state.selectedConvId || state.selectedRunDir || '';
+  }
+
+  function renderMarkdown(raw) {
+    const lines = String(raw || '').split(/\r?\n/);
+    const out = [];
+    let inCode = false;
+    let codeBuf = [];
+    for (const line of lines) {
+      if (line.trim().startsWith('```')) {
+        if (inCode) {
+          out.push(`<pre class="code-block">${esc(codeBuf.join('\n'))}</pre>`);
+          codeBuf = [];
+          inCode = false;
+        } else {
+          inCode = true;
+        }
+        continue;
+      }
+      if (inCode) {
+        codeBuf.push(line);
+        continue;
+      }
+      let html = esc(line)
+        .replace(/`([^`]+)`/g, '<code class="inline">$1</code>')
+        .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a class="md-link" href="$2" data-url="$2">$1</a>')
+        .replace(/\[([^\]]+)\]\((file:\/\/[^)\s]+)\)/g, '<a class="md-link" href="$2" data-file="$2">$1</a>');
+      if (/^#{1,3}\s+/.test(line)) {
+        out.push(`<h3>${html.replace(/^#{1,3}\s+/, '')}</h3>`);
+      } else if (line.trim()) {
+        out.push(`<p>${html}</p>`);
+      }
+    }
+    if (inCode && codeBuf.length) {
+      out.push(`<pre class="code-block">${esc(codeBuf.join('\n'))}</pre>`);
+    }
+    return `<div class="md">${out.join('') || '<p></p>'}</div>`;
+  }
+
+  function renderSidebar() {
+    const snap = state.snapshot;
+    const runs = (snap && Array.isArray(snap.runs)) ? snap.runs : [];
+    els.scopeText.textContent = state.scope === 'all' ? '全部 Antigravity 子 Agent' : '当前 Codex 会话';
+    els.scopeCount.textContent = String(runs.length);
+    els.listUpdatedAt.textContent = snap ? fmtClock(snap.generated_at) : '';
+    const sidecarAlive = Boolean(snap && snap.sidecar_alive);
+    els.syncDot.className = `sync-dot ${sidecarAlive ? 'online' : ''}`;
+    els.syncText.textContent = sidecarAlive ? 'Desktop Sidecar 已连接' : 'agy CLI 模式';
+    els.activeConvHint.textContent = snap && snap.active_thread_id ? snap.active_thread_id.slice(0, 8) : '';
+
+    if (!runs.length) {
+      els.sessionList.innerHTML = `<div class="empty-state"><div class="empty-title">暂无 Antigravity 会话</div><div class="empty-desc">${state.scope === 'current' ? '当前 Codex 线程尚未调用 Antigravity，或可点击上方切换查看全部。' : '尚未发现 Antigravity 子 Agent 记录。'}</div></div>`;
+      return;
+    }
+
+    const byProject = new Map();
+    for (const run of runs) {
+      const workdir = run.workdir || '未绑定工作区';
+      const label = workdir === '未绑定工作区' ? workdir : (workdir.split(/[/\\]/).filter(Boolean).pop() || workdir);
+      if (!byProject.has(workdir)) byProject.set(workdir, { label, items: [] });
+      byProject.get(workdir).items.push(run);
+    }
+
+    let html = '';
+    for (const [workdir, group] of byProject.entries()) {
+      const collapsed = state.collapsedProjects.has(workdir);
+      html += `<div class="project-list">`;
+      html += `<button type="button" class="project-heading" data-project="${esc(workdir)}"><span class="chevron">${collapsed ? '▸' : '▾'}</span><span class="project-label">${esc(group.label)}</span></button>`;
+      if (!collapsed) {
+        html += `<div class="project-rows">`;
+        for (const r of group.items) {
+          const selected = (r.conversation_id && r.conversation_id === state.selectedConvId) || (r.run_dir && r.run_dir === state.selectedRunDir);
+          const cls = r.active ? 'status-running' : (r.dot_state === 'error' ? 'status-error' : (r.dot_state === 'new' ? 'status-new' : ''));
+          const stText = r.active ? '运行中' : (r.desktop_synced ? '桌面同步' : r.status);
+          html += `<button type="button" class="session-row ${cls} ${selected ? 'selected' : ''}" data-run="${esc(r.run_dir)}" data-conv="${esc(r.conversation_id)}" title="${esc(r.display_title)}">`;
+          html += `<span class="g-dot"></span><span class="row-title">${esc(r.display_title)}</span><span class="row-state">${esc(stText)}</span>`;
+          html += `</button>`;
+        }
+        html += `</div>`;
+      }
+      html += `</div>`;
+    }
+    els.sessionList.innerHTML = html;
+  }
+
+  function renderMain(detail) {
+    if (!detail || !detail.run) {
+      els.topbarTitle.textContent = 'Antigravity 子 Agent';
+      els.topbarMeta.innerHTML = '';
+      els.topbarActions.innerHTML = '';
+      els.activeProgressBar.hidden = true;
+      els.chatScroll.innerHTML = `<div class="empty-state"><div class="empty-title">选择一个子 Agent 会话</div><div class="empty-desc">支持查看 Antigravity 思考与工具过程、改动文件、并直接续接对话（开启 Sidecar 后可实时同步至 Antigravity 桌面端）。</div></div>`;
+      updateComposer(null);
+      return;
+    }
+
+    const run = detail.run;
+    const turns = Array.isArray(detail.turns) ? detail.turns : [];
+    els.topbarTitle.textContent = run.display_title || 'Antigravity 子 Agent';
+    const chips = [];
+    if (run.workdir) chips.push(`<span class="topbar-chip">${esc(run.workdir.split(/[/\\]/).filter(Boolean).pop() || run.workdir)}</span>`);
+    if (run.desktop_synced) chips.push('<span class="topbar-chip synced">桌面端已同步</span>');
+    else chips.push(`<span class="topbar-chip">${esc(run.backend || 'agy-cli')}</span>`);
+    if (run.lane) chips.push(`<span class="topbar-chip">lane: ${esc(run.lane)}</span>`);
+    els.topbarMeta.innerHTML = chips.join('');
+    els.activeProgressBar.hidden = !run.active;
+
+    els.topbarActions.innerHTML = `
+      <details class="overflow-menu">
+        <summary class="icon-btn" aria-label="更多操作">⋯</summary>
+        <div class="menu-panel">
+          <button type="button" data-action="refresh">刷新详情</button>
+          ${run.conversation_id ? '<button type="button" data-action="copy-id">复制会话 ID</button>' : ''}
+          ${run.active && run.run_dir ? '<button type="button" class="danger" data-action="cancel">取消运行</button>' : ''}
+        </div>
+      </details>
+    `;
+
+    let html = '';
+    turns.forEach((turn, idx) => {
+      const prompt = turn.user_prompt || '';
+      const clamped = prompt.length > 260 && !state.expandedPrompts.has(String(idx));
+      html += `<div class="turn-block">`;
+      if (prompt) {
+        html += `<div class="delegation-wrap"><div class="delegation-bubble"><div class="delegation-body ${clamped ? 'clamped' : ''}">${esc(prompt)}</div></div>`;
+        if (prompt.length > 260) {
+          html += `<div><button type="button" class="bubble-toggle" data-toggle-prompt="${idx}">${clamped ? '展开全文' : '收起'}</button></div>`;
+        }
+        html += `<div class="msg-meta"><span>${esc(turn.source || '')}</span><span>${fmtClock(turn.prompt_timestamp)}</span></div></div>`;
+      }
+
+      const steps = Array.isArray(turn.steps) ? turn.steps : [];
+      if (steps.length) {
+        html += `<details class="evidence-block"><summary class="evidence-row"><span class="chevron">▸</span><span class="evidence-label">工具调用与过程（${steps.length}）</span></summary><div class="tool-details">`;
+        for (const step of steps) {
+          html += `<div class="step-item"><div class="step-head"><span>${esc(step.name || 'tool')}</span><span class="step-sum">${esc(step.summary || '')}</span></div>`;
+          if (step.input || step.output) {
+            html += `<pre class="step-detail">${esc([step.input, step.output].filter(Boolean).join('\n---\n'))}</pre>`;
+          }
+          html += `</div>`;
+        }
+        html += `</div></details>`;
+      }
+
+      if (turn.reasoning && turn.active) {
+        html += `<div class="evidence-row" style="cursor:default"><span>思考中：${esc(turn.reasoning)}</span></div>`;
+      }
+
+      html += `<div class="assistant-row">`;
+      html += `<svg class="assistant-avatar" viewBox="0 0 24 24" aria-hidden="true"><path fill="#4285F4" d="M12 2c.6 5 4.4 9.4 10 10-5.6.6-9.4 5-10 10-.6-5-4.4-9.4-10-10 5.6-.6 9.4-5 10-10Z"/></svg>`;
+      html += `<div class="assistant-body">`;
+      if (turn.assistant_reply) {
+        html += renderMarkdown(turn.assistant_reply);
+      } else if (turn.active) {
+        html += `<div class="codex-reply-pending">Antigravity 正在处理任务…</div>`;
+      } else {
+        html += `<div class="codex-reply-pending">无文本答复</div>`;
+      }
+      if (Array.isArray(turn.errors) && turn.errors.length) {
+        html += `<div class="reply-err">${esc(turn.errors.join('\n'))}</div>`;
+      }
+      const files = Array.isArray(turn.changed_files) ? turn.changed_files : [];
+      if (files.length) {
+        html += `<details class="evidence-block"><summary class="evidence-row"><span class="chevron">▸</span><span class="evidence-label">改动文件（${files.length}）</span></summary><ul class="evidence-items">`;
+        for (const f of files) {
+          const full = run.workdir ? `${run.workdir.replace(/[\\/]$/, '')}/${f}` : f;
+          html += `<li><button type="button" class="evidence-item" data-open-path="${esc(full)}">${esc(f)}</button></li>`;
+        }
+        html += `</ul></details>`;
+      }
+      html += `<div class="reply-footer"><span>${fmtClock(turn.reply_timestamp)}</span></div>`;
+      html += `</div></div></div><div class="turn-rule"></div>`;
+    });
+
+    els.chatScroll.innerHTML = html || '<div class="empty-state"><div class="empty-title">暂无对话轮次</div></div>';
+    updateComposer(run);
+  }
+
+  function updateComposer(run) {
+    const enabled = Boolean(run && (run.conversation_id || run.run_dir) && run.workdir);
+    els.composerBox.classList.toggle('disabled', !enabled);
+    els.composerInput.disabled = !enabled;
+    els.composerBackendSelect.disabled = !enabled;
+    els.composerSendBtn.disabled = !enabled || !els.composerInput.value.trim();
+    els.composerModelTag.textContent = (run && run.model) ? run.model : '';
+    els.composerHint.textContent = (run && run.desktop_synced) ? '将同步到 Antigravity 桌面端' : (enabled ? '通过 agy CLI 续接' : '');
+  }
+
+  async function callServer(name, args) {
+    return app.callServerTool({ name, arguments: args }, ANY_SCHEMA);
+  }
+
+  async function refreshAll() {
+    if (state.inFlightRead || !state.booted) return;
+    state.inFlightRead = true;
+    try {
+      const snapRes = await callServer('antigravity_panel_data', { action: 'snapshot', scope: state.scope, search: state.search, limit: 40 });
+      const snap = snapRes?.structuredContent;
+      if (snap) {
+        state.snapshot = snap;
+        const runs = snap.runs || [];
+        if (!selectionKey() && runs.length) {
+          state.selectedConvId = runs[0].conversation_id || '';
+          state.selectedRunDir = runs[0].run_dir || '';
+        }
+        renderSidebar();
+      }
+      if (selectionKey()) {
+        const detRes = await callServer('antigravity_panel_data', {
+          action: 'detail',
+          scope: state.scope,
+          conversation_id: state.selectedConvId,
+          run_dir: state.selectedRunDir,
+        });
+        if (detRes?.structuredContent) {
+          state.detail = detRes.structuredContent;
+          renderMain(state.detail);
+        }
+      } else {
+        renderMain(null);
+      }
+      els.connectionNote.hidden = true;
+    } catch (err) {
+      els.connectionNote.textContent = '刷新状态失败，稍后自动重试';
+      els.connectionNote.hidden = false;
+    } finally {
+      state.inFlightRead = false;
+      clearTimeout(state.timer);
+      if (state.autoRefresh) {
+        state.timer = setTimeout(refreshAll, 2600);
+      }
+    }
+  }
+
+  async function openLocalFile(path) {
+    const canOpenFile = Boolean(state.capabilities?.experimental?.['openai/files']);
+    if (canOpenFile) {
+      try {
+        await app.request({ method: 'openai/files/open', params: { path } }, ANY_SCHEMA);
+        return;
+      } catch (_) {}
+    }
+    if (state.capabilities?.openLinks && app.openLink) {
+      await app.openLink({ url: `file://${path}` });
+    }
+  }
+
+  els.scopeToggleBtn.addEventListener('click', () => {
+    state.scope = state.scope === 'current' ? 'all' : 'current';
+    state.selectedConvId = '';
+    state.selectedRunDir = '';
+    state.detail = null;
+    refreshAll();
+  });
+
+  els.autoRefreshBtn.addEventListener('click', () => {
+    state.autoRefresh = !state.autoRefresh;
+    showToast(state.autoRefresh ? '已开启自动刷新' : '已暂停自动刷新');
+    if (state.autoRefresh) refreshAll();
+  });
+
+  els.searchInput.addEventListener('input', () => {
+    state.search = els.searchInput.value;
+    els.searchClearBtn.hidden = !state.search;
+    refreshAll();
+  });
+  els.searchClearBtn.addEventListener('click', () => {
+    els.searchInput.value = '';
+    state.search = '';
+    els.searchClearBtn.hidden = true;
+    refreshAll();
+  });
+
+  els.sessionList.addEventListener('click', (ev) => {
+    const projBtn = ev.target.closest('[data-project]');
+    if (projBtn) {
+      const p = projBtn.dataset.project;
+      if (state.collapsedProjects.has(p)) state.collapsedProjects.delete(p);
+      else state.collapsedProjects.add(p);
+      renderSidebar();
+      return;
+    }
+    const row = ev.target.closest('.session-row');
+    if (!row) return;
+    state.selectedConvId = row.dataset.conv || '';
+    state.selectedRunDir = row.dataset.run || '';
+    els.root.dataset.narrowView = 'chat';
+    renderSidebar();
+    refreshAll();
+  });
+
+  els.mobileBackBtn.addEventListener('click', () => {
+    els.root.dataset.narrowView = 'list';
+  });
+
+  els.topbarActions.addEventListener('click', async (ev) => {
+    const btn = ev.target.closest('[data-action]');
+    if (!btn) return;
+    const action = btn.dataset.action;
+    if (action === 'refresh') {
+      refreshAll();
+    } else if (action === 'copy-id' && state.selectedConvId) {
+      await navigator.clipboard?.writeText(state.selectedConvId).catch(() => {});
+      showToast('已复制会话 ID');
+    } else if (action === 'cancel' && state.selectedRunDir) {
+      await callServer('antigravity_cancel', { run_dir: state.selectedRunDir });
+      showToast('已发送取消请求');
+      refreshAll();
+    }
+  });
+
+  els.chatScroll.addEventListener('click', async (ev) => {
+    const tog = ev.target.closest('[data-toggle-prompt]');
+    if (tog) {
+      const id = tog.dataset.togglePrompt;
+      if (state.expandedPrompts.has(id)) state.expandedPrompts.delete(id);
+      else state.expandedPrompts.add(id);
+      renderMain(state.detail);
+      return;
+    }
+    const openBtn = ev.target.closest('[data-open-path]');
+    if (openBtn) {
+      await openLocalFile(openBtn.dataset.openPath);
+      return;
+    }
+    const link = ev.target.closest('a.md-link');
+    if (link) {
+      ev.preventDefault();
+      if (link.dataset.file) {
+        await openLocalFile(link.dataset.file.replace(/^file:\/\//, ''));
+      } else if (link.dataset.url && app.openLink) {
+        await app.openLink({ url: link.dataset.url });
+      }
+    }
+  });
+
+  els.composerInput.addEventListener('input', () => {
+    els.composerInput.style.height = 'auto';
+    els.composerInput.style.height = `${Math.min(120, els.composerInput.scrollHeight)}px`;
+    updateComposer(state.detail?.run);
+  });
+
+  async function submitComposer() {
+    const prompt = els.composerInput.value.trim();
+    if (!prompt || !selectionKey()) return;
+    els.composerSendBtn.disabled = true;
+    try {
+      await callServer('antigravity_panel_send', {
+        prompt,
+        conversation_id: state.selectedConvId,
+        run_dir: state.selectedRunDir,
+        backend: els.composerBackendSelect.value,
+      });
+      els.composerInput.value = '';
+      showToast('已发送至 Antigravity');
+      refreshAll();
+    } catch (err) {
+      showToast('发送失败');
+    } finally {
+      updateComposer(state.detail?.run);
+    }
+  }
+
+  els.composerSendBtn.addEventListener('click', submitComposer);
+  els.composerInput.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter' && !ev.shiftKey) {
+      ev.preventDefault();
+      submitComposer();
+    }
+  });
+
+  app.onhostcontextchanged = (ctx) => applyHostContext(ctx);
+  app.ontoolinput = ({ arguments: args }) => {
+    if (args?.scope) state.scope = args.scope;
+    if (args?.conversation_id) state.selectedConvId = args.conversation_id;
+    if (args?.run_dir) state.selectedRunDir = args.run_dir;
+    if (state.booted) refreshAll();
+  };
+  app.ontoolresult = () => {
+    if (state.booted && !state.inFlightRead) refreshAll();
+  };
+
+  (async function boot() {
+    renderSidebar();
+    renderMain(null);
+    try {
+      await app.connect();
+      state.booted = true;
+      state.capabilities = app.getHostCapabilities() || {};
+      applyHostContext(app.getHostContext());
+      await refreshAll();
+    } catch (_) {
+      els.connectionNote.textContent = '无法连接 MCP App 宿主桥接';
+      els.connectionNote.hidden = false;
+    }
+  })();
+})();
+</script>
+</body>
+</html>

@@ -1,15 +1,15 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
   "mcpServers": {
-    "ce_evidence": {
+    "antigravity": {
       "type": "stdio",
       "command": "python",
       "args": [
         "-I",
         "-B",
-        "${PLUGIN_ROOT}/scripts/ce_evidence_mcp.py",
-        "--native"
-      ]
+        "${PLUGIN_ROOT}/scripts/mcp_server.py"
+      ],
+      "cwd": "${PLUGIN_ROOT}"
     }
   }
 }

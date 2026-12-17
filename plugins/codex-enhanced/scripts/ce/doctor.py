@@ -1,30 +1,25 @@
-"""Environment diagnostics for Codex Enhanced (CE)."""
+"""Environment and packaging diagnostics for Codex Enhanced."""
 from __future__ import annotations
 
 import json
 import os
-import re
+from pathlib import Path
 import shutil
 import subprocess
-from pathlib import Path
+import sys
 from typing import Any
 
 from . import MARKETPLACE_NAME, PLUGIN_NAME, __version__
-from .config import intervention_mode, load_config
-from .paths import codex_home, plugin_root, resolve_runtime_data_dir, sessions_dir
-from .skill_layout import inspect_cached_skills
+from .antigravity_backend import find_agy_binary, probe_agy
+from .antigravity_sessions import render_monitor_html
+from .bridge_store import bridge_dir, read_heartbeat
+from .config import load_config
+from .paths import antigravity_data_roots, codex_home, plugin_root, resolve_runtime_data_dir
 
 CE_HOOK_MARKER = "ce_hook.py"
-_CACHE_HOOK_VERSION = re.compile(
-    rf"plugins[/\\]cache[/\\]{re.escape(MARKETPLACE_NAME)}[/\\]"
-    rf"{re.escape(PLUGIN_NAME)}[/\\]([0-9A-Za-z.+-]+)[/\\]scripts[/\\]ce_hook\.py",
-    re.IGNORECASE,
-)
-_CE_HOOK_COMMAND = re.compile(rf"(?<![\w.-]){re.escape(CE_HOOK_MARKER)}(?![\w.-])", re.IGNORECASE)
 
 
 def find_codex_binary() -> Path | None:
-    """Locate local codex binary without modifying system state."""
     env_bin = os.environ.get("CODEX_CLI_PATH", "").strip()
     if env_bin:
         p = Path(env_bin)
@@ -52,22 +47,11 @@ def find_codex_binary() -> Path | None:
                     text=True,
                     timeout=5,
                 )
-                if ps.returncode == 0:
-                    loc = ps.stdout.strip()
-                    if loc:
-                        exe = Path(loc) / "app" / "resources" / "codex.exe"
-                        if exe.is_file():
-                            return exe
+                if ps.returncode == 0 and ps.stdout.strip():
+                    exe = Path(ps.stdout.strip()) / "app" / "resources" / "codex.exe"
+                    if exe.is_file():
+                        return exe
             except (OSError, subprocess.TimeoutExpired):
-                pass
-        win_apps = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "WindowsApps"
-        if win_apps.is_dir():
-            try:
-                candidates = sorted(win_apps.glob("OpenAI.Codex_*/app/resources/codex.exe"), reverse=True)
-                for c in candidates:
-                    if c.is_file():
-                        return c
-            except OSError:
                 pass
         local_bin = Path.home() / "AppData/Local/OpenAI/Codex/bin/codex.exe"
         if local_bin.is_file():
@@ -80,23 +64,6 @@ def find_codex_binary() -> Path | None:
     return None
 
 
-def _run_codex_probe(codex_bin: Path, args: list[str], home: Path) -> tuple[int, str, str]:
-    env = os.environ.copy()
-    env["CODEX_HOME"] = str(home)
-    try:
-        proc = subprocess.run(
-            [str(codex_bin), *args],
-            env=env,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        return proc.returncode, proc.stdout.strip(), proc.stderr.strip()
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        return 1, "", str(exc)
-
-
 def _check_manifest(root: Path) -> dict[str, Any]:
     manifest_path = root / "plugin.json"
     if not manifest_path.is_file():
@@ -105,278 +72,148 @@ def _check_manifest(root: Path) -> dict[str, Any]:
         data = json.loads(manifest_path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         return {"name": "manifest", "status": "FAIL", "detail": f"invalid JSON: {exc}"}
-    required = ("name", "version", "description")
-    missing = [k for k in required if not data.get(k)]
+    missing = [k for k in ("name", "version", "description") if not data.get(k)]
     if missing:
         return {"name": "manifest", "status": "FAIL", "detail": f"missing fields: {', '.join(missing)}"}
+    ext = (data.get("extensions") or {}).get("com.openai") or {}
+    if "hooks" in ext:
+        return {"name": "manifest", "status": "FAIL", "detail": "pure-tool plugin must not declare extensions.com.openai.hooks"}
+    if ext.get("requires_local_executor") is not True:
+        return {"name": "manifest", "status": "FAIL", "detail": "extensions.com.openai.requires_local_executor must be true"}
     return {"name": "manifest", "status": "PASS", "detail": f"{data['name']} v{data['version']}"}
 
 
-def _check_hooks_file(root: Path) -> dict[str, Any]:
-    hooks_path = root / "hooks" / "hooks.json"
-    if not hooks_path.is_file():
-        return {"name": "plugin_hooks_file", "status": "FAIL", "detail": f"missing {hooks_path}"}
+def _check_hygiene(root: Path) -> dict[str, Any]:
+    forbidden = (
+        root / "hooks",
+        root / "skills",
+        root / "manual-skills",
+        root / "scripts" / "ce_hook.py",
+        root / "scripts" / "ce_evidence_mcp.py",
+    )
+    present = [str(p.relative_to(root)) for p in forbidden if p.exists()]
+    if present:
+        return {"name": "pure_tool_hygiene", "status": "FAIL", "detail": f"unexpected prompt/hook files: {', '.join(present)}"}
+    return {"name": "pure_tool_hygiene", "status": "PASS", "detail": "zero hooks, skills, or prompt templates"}
+
+
+def _check_mcp_config(root: Path) -> dict[str, Any]:
+    mcp_path = root / "mcp.json"
+    if not mcp_path.is_file():
+        return {"name": "mcp_config", "status": "FAIL", "detail": f"missing {mcp_path}"}
     try:
-        data = json.loads(hooks_path.read_text(encoding="utf-8"))
-        hooks = data.get("hooks", {})
-        if not isinstance(hooks, dict) or not hooks:
-            return {"name": "plugin_hooks_file", "status": "FAIL", "detail": "hooks object empty"}
-        for ev in ("Interrupt", "SessionEnd"):
-            for group in hooks.get(ev, []):
-                for handler in group.get("hooks", []):
-                    t = handler.get("timeout", 600)
-                    if t > 3:
-                        return {"name": "plugin_hooks_file", "status": "WARN", "detail": f"{ev} timeout {t}s > 3s max"}
-        return {"name": "plugin_hooks_file", "status": "PASS", "detail": f"{len(hooks)} events configured"}
+        data = json.loads(mcp_path.read_text(encoding="utf-8"))
+        srv = (data.get("mcpServers") or {}).get("antigravity")
+        if not isinstance(srv, dict) or srv.get("type") != "stdio":
+            return {"name": "mcp_config", "status": "FAIL", "detail": "expected mcpServers.antigravity stdio entry"}
+        target = root / "scripts" / "mcp_server.py"
+        if not target.is_file():
+            return {"name": "mcp_config", "status": "FAIL", "detail": f"missing {target}"}
+        return {"name": "mcp_config", "status": "PASS", "detail": "antigravity stdio MCP configured"}
     except (OSError, ValueError) as exc:
-        return {"name": "plugin_hooks_file", "status": "FAIL", "detail": str(exc)}
+        return {"name": "mcp_config", "status": "FAIL", "detail": str(exc)}
 
 
-def _check_skills(root: Path, c_home: Path) -> dict[str, Any]:
-    cache = inspect_cached_skills(c_home)
+def _check_panel(root: Path) -> dict[str, Any]:
     try:
-        data = json.loads((root / "plugin.json").read_text(encoding="utf-8"))
-        ext = data.get("extensions", {}).get("com.openai", {})
-        bundled = (root / "skills").exists() or (root / "skills").is_symlink() or bool(ext.get("onboardingSkill"))
-    except (OSError, AttributeError, ValueError):
-        bundled = True
-    current_prefix = f"plugins/cache/{MARKETPLACE_NAME}/{PLUGIN_NAME}/{__version__}/"
-    current_stock = any(path.startswith(current_prefix) for path in cache["stock"])
-    if bundled or current_stock or cache["retained"]:
-        return {
-            "name": "skills", "status": "WARN",
-            "detail": "Review possible legacy CE skill discovery; absence of automatic CE skill metadata was not verified.",
-            "evidence": {"bundled_or_unverified": bundled, **cache},
-            "next_action": "Review retained copies with upgrade --dry-run; the CE audit never deletes cached skills.",
-        }
-    if cache["stock"]:
-        return {
-            "name": "skills", "status": "INFO",
-            "detail": ("This CE bundle registers no skills. Stock older cache entries were observed "
-                       "but their presence does not show that Codex loads them."),
-            "evidence": cache,
-        }
-    return {
-        "name": "skills", "status": "PASS",
-        "detail": ("No auto-discovered skills in this CE bundle, and no legacy skill files detected "
-                   "in its managed cache. Manual workflows are not registered."),
-    }
-
-
-def _project_root(explicit_project: str | Path | None) -> Path:
-    if explicit_project is not None:
-        return Path(explicit_project).expanduser().resolve()
-    cwd = Path.cwd()
-    return next((p for p in (cwd, *cwd.parents) if (p / ".git").exists()), cwd)
-
-
-def _check_hook_bridge(hooks_path: Path, scope: str) -> dict[str, Any]:
-    """Inspect a local configuration file, without running its commands."""
-    evidence: dict[str, Any] = {"path": str(hooks_path)}
-    check: dict[str, Any] = {
-        "name": f"{scope}_hooks_bridge", "scope": scope, "evidence": evidence,
-    }
-    cached_versions: set[str] = set()
-    try:
-        document = json.loads(hooks_path.read_text(encoding="utf-8"))
-        if not isinstance(document, dict) or not isinstance(document.get("hooks", {}), dict):
-            raise ValueError("expected a hooks object")
-        count = 0
-        events: list[str] = []
-        for event, groups in document.get("hooks", {}).items():
-            if not isinstance(groups, list):
-                raise ValueError("expected hook groups")
-            event_count = 0
-            for group in groups:
-                if not isinstance(group, dict) or not isinstance(group.get("hooks"), list):
-                    raise ValueError("expected hook handlers")
-                for handler in group["hooks"]:
-                    if not isinstance(handler, dict):
-                        raise ValueError("invalid hook handler")
-                    commands = (handler.get("command"), handler.get("commandWindows"))
-                    for command in commands:
-                        if isinstance(command, str):
-                            cached_versions.update(_CACHE_HOOK_VERSION.findall(command))
-                    if any(isinstance(command, str) and _CE_HOOK_COMMAND.search(command)
-                           for command in commands):
-                        event_count += 1
-            if event_count:
-                events.append(event)
-                count += event_count
-    except FileNotFoundError:
-        count, events = 0, []
-    except (OSError, ValueError, RecursionError):
-        return {
-            **check, "status": "WARN",
-            "detail": f"CE hook registration not verified: cannot read valid hook configuration at {hooks_path}",
-            "next_action": "Check that this hooks.json is readable and uses Codex's hook configuration format.",
-        }
-
-    evidence.update({"handlers": count, "events": sorted(events), "cached_versions": sorted(cached_versions)})
-    if count:
-        return {
-            **check, "status": "PASS",
-            "detail": f"{count} configured handler(s) referencing {CE_HOOK_MARKER} in {hooks_path} (configuration only)",
-        }
-    return {**check, "status": "INFO", "detail": f"no CE hook handlers found in {hooks_path}"}
+        html = render_monitor_html(root)
+        if "__MCP_EXT_APPS__" not in html or not html.lstrip().startswith("<!DOCTYPE html>"):
+            return {"name": "monitor_ui", "status": "FAIL", "detail": "invalid bundled panel HTML"}
+        return {"name": "monitor_ui", "status": "PASS", "detail": f"ui://codex-enhanced/antigravity-monitor.html ({len(html.encode('utf-8')) // 1024} KiB)"}
+    except (OSError, ValueError) as exc:
+        return {"name": "monitor_ui", "status": "FAIL", "detail": str(exc)}
 
 
 def run_doctor(
+    *,
     explicit_codex_home: str | Path | None = None,
     explicit_data_dir: str | Path | None = None,
-    *,
-    explicit_project: str | Path | None = None,
+    probe_mcp: bool = False,
 ) -> dict[str, Any]:
-    """Run non-destructive environment and installation diagnostics."""
     root = plugin_root()
     c_home = codex_home(explicit_codex_home)
     d_dir = resolve_runtime_data_dir(explicit_data_dir, explicit_codex_home=c_home)
     checks: list[dict[str, Any]] = [
+        {"name": "python", "status": "PASS" if sys.version_info >= (3, 10) else "FAIL", "detail": sys.version.split()[0]},
         _check_manifest(root),
-        _check_hooks_file(root),
-        _check_skills(root, c_home),
+        _check_hygiene(root),
+        _check_mcp_config(root),
+        _check_panel(root),
     ]
 
-    # Config & writable data dir
-    cfg, cfg_warns, cfg_path = load_config(d_dir)
-    mode = intervention_mode(cfg)
-    checks.append({
-        "name": "mode", "status": "INFO",
-        "detail": (
-            "Observer: this CE runtime records facts; no CE hook context, denial, or continuation."
-            if mode == "observer" else
-            "Legacy intervention explicitly enabled; selected CE context, denials, and continuations can affect the model."
-        ),
-        "evidence": {"mode": mode, "model_intervention": mode == "legacy"},
-        "next_action": "Check and re-register any bridges left by an older installation; this check does not certify their runtime.",
-    })
-    if cfg_warns:
-        checks.append({"name": "config", "status": "WARN", "detail": "; ".join(cfg_warns)})
+    cfg, warnings, cfg_path = load_config(d_dir)
+    if warnings:
+        checks.append({"name": "config", "status": "WARN", "detail": "; ".join(warnings)})
     else:
-        checks.append({"name": "config", "status": "PASS", "detail": f"mode={mode}; preset={cfg['preset']} ({cfg_path})"})
+        checks.append({"name": "config", "status": "PASS", "detail": str(cfg_path)})
+
+    bdir = bridge_dir((cfg.get("antigravity") or {}).get("bridgeDir") or None)
+    hb = read_heartbeat("antigravity-desktop-sidecar", explicit_dir=bdir)
+    sidecar_alive = bool(hb and hb.get("alive"))
+    if sidecar_alive:
+        checks.append({"name": "antigravity_desktop_sidecar", "status": "PASS", "detail": f"alive (pid={hb['pid']}, dir={bdir})"})
+    else:
+        checks.append({"name": "antigravity_desktop_sidecar", "status": "INFO", "detail": f"offline ({bdir}) · enable antigravity-efficiency/bridge in Antigravity for Desktop sync"})
 
     try:
-        d_dir.mkdir(parents=True, exist_ok=True)
-        probe_file = d_dir / ".write_probe"
-        probe_file.write_text("ok", encoding="utf-8")
-        probe_file.unlink(missing_ok=True)
-        checks.append({"name": "data_dir", "status": "PASS", "detail": str(d_dir)})
-    except OSError as exc:
-        checks.append({"name": "data_dir", "status": "FAIL", "detail": f"not writable: {exc}"})
-
-    # Codex CLI & feature flags
-    codex_bin = find_codex_binary()
-    plugin_hooks_supported: bool | None = None
-    if codex_bin is None:
-        checks.append({"name": "codex_cli", "status": "WARN", "detail": "codex binary not found"})
-    else:
-        rc, ver_out, ver_err = _run_codex_probe(codex_bin, ["--version"], c_home)
-        if rc == 0:
-            checks.append({"name": "codex_cli", "status": "PASS", "detail": f"{ver_out} ({codex_bin})"})
-        else:
-            checks.append({"name": "codex_cli", "status": "WARN", "detail": ver_err or "probe failed"})
-
-        rc_f, feat_out, _ = _run_codex_probe(codex_bin, ["features", "list"], c_home)
-        if rc_f == 0:
-            hooks_line = next((ln for ln in feat_out.splitlines() if re.match(r"^hooks\s", ln)), "")
-            ph_line = next((ln for ln in feat_out.splitlines() if re.match(r"^plugin_hooks\s", ln)), "")
-            if "false" in hooks_line:
-                checks.append({"name": "codex_hooks_feature", "status": "FAIL", "detail": hooks_line})
-            elif hooks_line:
-                checks.append({"name": "codex_hooks_feature", "status": "PASS", "detail": hooks_line})
-            if ph_line:
-                plugin_hooks_supported = "true" in ph_line.split()[-1].lower()
-                checks.append({
-                    "name": "codex_plugin_hooks_feature",
-                    "status": "PASS" if plugin_hooks_supported else "INFO",
-                    "detail": ph_line + ("" if plugin_hooks_supported else " (bundled hooks not reported enabled)"),
-                })
-
-    # Check CODEX_HOME config.toml & hooks.json
-    cfg_toml_path = c_home / "config.toml"
-    toml_text = ""
-    if cfg_toml_path.is_file():
-        try:
-            toml_text = cfg_toml_path.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            toml_text = ""
-
-    plugin_enabled = bool(re.search(r'\[plugins\."codex-enhanced@[^"]+"\]\s*enabled\s*=\s*true', toml_text))
-    checks.append({
-        "name": "codex_plugin_registration",
-        "scope": "plugin",
-        "status": "PASS" if plugin_enabled else "INFO",
-        "detail": "enabled in config.toml (configuration only)" if plugin_enabled
-                  else f"no enabled CE entry verified in {cfg_toml_path}",
-        "evidence": {"path": str(cfg_toml_path), "enabled_entry_found": plugin_enabled},
-    })
-
-    user_hooks_path = c_home / "hooks.json"
-    project_hooks_path = _project_root(explicit_project) / ".codex" / "hooks.json"
-    user_bridge = _check_hook_bridge(user_hooks_path, "user")
-    if project_hooks_path.parent.resolve() == c_home:
-        project_bridge: dict[str, Any] = {
-            "name": "project_hooks_bridge", "scope": "project", "status": "INFO",
-            "detail": "same configuration path as the user bridge; not counted again",
-            "evidence": {"path": str(project_hooks_path)},
-        }
-    else:
-        project_bridge = _check_hook_bridge(project_hooks_path, "project")
-    checks.extend((user_bridge, project_bridge))
-    old_targets = {
-        check["scope"]: sorted(set(check["evidence"].get("cached_versions", [])) - {__version__})
-        for check in (user_bridge, project_bridge)
-    }
-    old_targets = {scope: versions for scope, versions in old_targets.items() if versions}
-    if old_targets:
+        agy_bin = find_agy_binary()
+        ver = probe_agy(agy_bin)
+        checks.append({"name": "agy_cli", "status": "PASS", "detail": f"{ver} ({agy_bin})"})
+    except (OSError, ValueError) as exc:
         checks.append({
-            "name": "older_hook_bridges", "status": "WARN",
-            "detail": "Some configured bridges name a different CE cache version; silence/runtime is not verified for these handlers.",
-            "evidence": {"versions_by_scope": old_targets},
-            "next_action": "Re-register each listed bridge for this version, then review and trust it in Codex; check other projects separately.",
+            "name": "agy_cli",
+            "status": "INFO" if sidecar_alive else "WARN",
+            "detail": f"{exc} (needed as fallback when Desktop sidecar is offline)",
         })
 
-    configured_scopes = [bridge["scope"] for bridge in (user_bridge, project_bridge) if bridge["status"] == "PASS"]
-    if plugin_enabled:
-        configured_scopes.append("plugin")
+    brain_dirs = [str(r / "brain") for r in antigravity_data_roots() if (r / "brain").is_dir()]
     checks.append({
-        "name": "hook_trust", "status": "UNKNOWN",
-        "detail": "Hook approval for CE was not verified. Registration and unrelated approvals do not establish trust.",
-        "evidence": {"configured_scopes": configured_scopes},
-        "next_action": (
-            "Review the CE handlers for the intended scope in Codex /hooks or Desktop Settings > Hooks."
-            if configured_scopes else
-            "If you want CE hooks, configure the intended user or project scope, then review them in Codex."
-        ),
-    })
-    checks.append({
-        "name": "hook_runtime", "status": "UNKNOWN",
-        "detail": "No scope-specific execution was observed by this check. This does not imply a hook failed.",
-        "evidence": {"configured_scopes": configured_scopes},
-        "next_action": "After reviewing trust, check for CE hook activity in a normal session for that scope.",
+        "name": "antigravity_transcripts",
+        "status": "PASS" if brain_dirs else "INFO",
+        "detail": ", ".join(brain_dirs) if brain_dirs else "no local brain/ directories found yet",
     })
 
-    # Check potential overlaps
-    agents_md = c_home / "AGENTS.md"
-    if agents_md.is_file():
-        checks.append({"name": "global_agents_md", "status": "INFO", "detail": f"present ({agents_md}); Observer does not inject style rules; legacy can avoid duplicates"})
-    goals_db = c_home / "goals_1.sqlite"
-    if goals_db.is_file():
-        checks.append({"name": "native_goals_db", "status": "INFO", "detail": f"present ({goals_db}); CE Completion Gate yields to active /goal"})
+    codex_bin = find_codex_binary()
+    checks.append({
+        "name": "codex_cli",
+        "status": "PASS" if codex_bin else "INFO",
+        "detail": str(codex_bin) if codex_bin else "codex binary not detected on PATH",
+    })
 
-    # Check recent hook errors & session anomalies
-    err_log = d_dir / "errors.log"
-    if err_log.is_file():
-        lines = [ln for ln in err_log.read_text(encoding="utf-8", errors="replace").splitlines() if ln.strip()]
-        if lines:
-            checks.append({"name": "hook_errors", "status": "WARN", "detail": f"{len(lines)} logged error(s); latest: {lines[-1][:140]}"})
-    else:
-        checks.append({"name": "hook_errors", "status": "PASS", "detail": "0 logged errors"})
+    if probe_mcp:
+        mcp_script = root / "scripts" / "mcp_server.py"
+        cmds = [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}},
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+            {"jsonrpc": "2.0", "id": 3, "method": "resources/read", "params": {"uri": "ui://codex-enhanced/antigravity-monitor.html"}},
+        ]
+        payload = "".join(json.dumps(c) + "\n" for c in cmds).encode("utf-8")
+        try:
+            proc = subprocess.run(
+                [sys.executable, "-I", "-B", str(mcp_script)],
+                input=payload,
+                capture_output=True,
+                timeout=10,
+            )
+            lines = [json.loads(line) for line in proc.stdout.decode("utf-8").splitlines() if line.strip()]
+            ok_mcp = proc.returncode == 0 and len(lines) == 3 and len(lines[1]["result"]["tools"]) == 12
+            checks.append({
+                "name": "mcp_handshake",
+                "status": "PASS" if ok_mcp else "FAIL",
+                "detail": f"{len(lines[1]['result']['tools'])} tools" if ok_mcp else f"exit={proc.returncode}",
+            })
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+            checks.append({"name": "mcp_handshake", "status": "FAIL", "detail": str(exc)})
 
-    s_dir = sessions_dir(d_dir)
-    session_count = len(list(s_dir.glob("*.json"))) if s_dir.is_dir() else 0
-    checks.append({"name": "sessions", "status": "INFO", "detail": f"{session_count} tracked session file(s)"})
-
-    ok = all(c["status"] != "FAIL" for c in checks)
-    return {"ok": ok, "mode": mode, "plugin_root": str(root), "codex_home": str(c_home),
-            "data_dir": str(d_dir), "checks": checks}
+    ok = all(row["status"] != "FAIL" for row in checks)
+    return {
+        "ok": ok,
+        "version": __version__,
+        "plugin": PLUGIN_NAME,
+        "marketplace": MARKETPLACE_NAME,
+        "codex_home": str(c_home),
+        "data_dir": str(d_dir),
+        "bridge_dir": str(bdir),
+        "checks": checks,
+    }

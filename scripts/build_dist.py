@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import sys
 import zipfile
 from pathlib import Path
 
@@ -20,24 +19,23 @@ def validate_package() -> str:
     name = manifest["name"]
     assert name == "codex-enhanced", f"unexpected plugin name: {name}"
     assert (REPO_ROOT / ".agents" / "plugins" / "marketplace.json").is_file()
-    assert (PLUGIN_DIR / "hooks" / "hooks.json").is_file()
     assert (PLUGIN_DIR / "config" / "defaults.json").is_file()
     assert (PLUGIN_DIR / "assets" / "icon.png").is_file()
     assert (PLUGIN_DIR / "assets" / "composer-icon.png").is_file()
-    assert (PLUGIN_DIR / "scripts" / "ce_hook.py").is_file()
+    assert (PLUGIN_DIR / "assets" / "panel.html").is_file()
+    assert (PLUGIN_DIR / "assets" / "vendor" / "ext-apps.min.js").is_file()
+    assert (PLUGIN_DIR / "scripts" / "mcp_server.py").is_file()
     assert (PLUGIN_DIR / "scripts" / "ce_cli.py").is_file()
+    ext = manifest.get("extensions", {}).get("com.openai", {})
+    assert "hooks" not in ext, "pure-tool plugin must not declare hooks"
+    assert ext.get("requires_local_executor") is True, "must set requires_local_executor"
+    for forbidden in ("hooks", "skills", "manual-skills", "scripts/ce_hook.py"):
+        assert not (PLUGIN_DIR / forbidden).exists(), f"forbidden file/dir present: {forbidden}"
     portable = json.loads((PLUGIN_DIR / "mcp.json").read_text(encoding="utf-8"))
-    assert set(portable["mcpServers"]) == {"ce_evidence"}
-    evidence = portable["mcpServers"]["ce_evidence"]
-    assert evidence["type"] == "stdio"
-    assert evidence["args"] == ["-I", "-B", "${PLUGIN_ROOT}/scripts/ce_evidence_mcp.py", "--native"]
-    assert (PLUGIN_DIR / "scripts" / "ce_evidence_mcp.py").is_file()
-    assert (PLUGIN_DIR / "scripts" / "ce" / "evidence_binding.py").is_file()
-    assert not (PLUGIN_DIR / "skills").exists(), "automatic CE skill directory"
-    assert "onboardingSkill" not in manifest.get("extensions", {}).get("com.openai", {}), "automatic CE onboarding"
-    for skill in ("ce-setup", "ce-deliver", "ce-recover", "ce-doctor"):
-        assert (PLUGIN_DIR / "manual-skills" / skill / "SKILL.md").is_file(), f"missing skill {skill}"
-        assert (PLUGIN_DIR / "manual-skills" / skill / "agents" / "openai.yaml").is_file(), f"missing openai.yaml for {skill}"
+    assert set(portable["mcpServers"]) == {"antigravity"}
+    ag = portable["mcpServers"]["antigravity"]
+    assert ag["type"] == "stdio"
+    assert ag["args"] == ["-I", "-B", "${PLUGIN_ROOT}/scripts/mcp_server.py"]
     return f"{name}-{version}"
 
 
