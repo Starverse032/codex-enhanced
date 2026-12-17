@@ -9,7 +9,10 @@
         "-B",
         "${PLUGIN_ROOT}/scripts/mcp_server.py"
       ],
-      "cwd": "${PLUGIN_ROOT}"
+      "cwd": "${PLUGIN_ROOT}",
+      "env": {
+        "PYTHONDONTWRITEBYTECODE": "1"
+      }
     }
   }
 }

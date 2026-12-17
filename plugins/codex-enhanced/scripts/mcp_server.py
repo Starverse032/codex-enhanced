@@ -2,6 +2,7 @@
 """Pure-stdlib stdio MCP server for Antigravity subagents, session reading, and UI."""
 from __future__ import annotations
 
+import base64
 from concurrent.futures import ThreadPoolExecutor
 import json
 import logging
@@ -28,10 +29,19 @@ from ce.antigravity_sessions import (  # noqa: E402
 from ce.config import VALID_BACKENDS, VALID_EFFORTS, VALID_MODES, load_config, redact  # noqa: E402
 from ce.doctor import run_doctor  # noqa: E402
 
-VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25", "2026-07-28")
+VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
 PANEL_URI = "ui://codex-enhanced/antigravity-monitor.html"
 PANEL_MIME = "text/html;profile=mcp-app"
 LINE_LIMIT = 1024 * 1024
+SIDEBAR_ICON_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="none">'
+    '<path d="M10 2.5C10.9 7.2 12.8 9.1 17.5 10C12.8 10.9 10.9 12.8 10 17.5'
+    'C9.1 12.8 7.2 10.9 2.5 10C7.2 9.1 9.1 7.2 10 2.5Z" '
+    'stroke="currentColor" stroke-width="1.33" stroke-linejoin="round"/>'
+    "</svg>"
+)
+SIDEBAR_ICON_URI = "data:image/svg+xml;base64," + base64.b64encode(SIDEBAR_ICON_SVG.encode("utf-8")).decode("ascii")
+SIDEBAR_ICONS = [{"src": SIDEBAR_ICON_URI, "mimeType": "image/svg+xml"}]
 
 STRING = {"type": "string", "minLength": 1}
 OPTIONAL_STRING = {"type": "string"}
@@ -107,6 +117,7 @@ def definition(
     *,
     readonly: bool = False,
     title: str | None = None,
+    icons: list[dict[str, Any]] | None = None,
     meta: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     spec: dict[str, Any] = {
@@ -127,6 +138,8 @@ def definition(
     }
     if title:
         spec["title"] = title
+    if icons is not None:
+        spec["icons"] = icons
     if meta is not None:
         spec["_meta"] = meta
     return spec
@@ -205,6 +218,7 @@ TOOLS: dict[str, dict[str, Any]] = {
             PANEL_FIELDS,
             readonly=True,
             title="Antigravity 监控",
+            icons=SIDEBAR_ICONS,
             meta=SIDEBAR_META,
         ),
         definition(
@@ -213,6 +227,7 @@ TOOLS: dict[str, dict[str, Any]] = {
             PANEL_FIELDS,
             readonly=True,
             title="Antigravity 子 Agent",
+            icons=SIDEBAR_ICONS,
             meta=THREAD_PANEL_META,
         ),
         definition(
@@ -510,8 +525,16 @@ def main() -> None:
                 identifier,
                 result={
                     "protocolVersion": version,
-                    "capabilities": {"tools": {}, "resources": {}},
-                    "serverInfo": {"name": "codex-enhanced-antigravity", "version": VERSION},
+                    "capabilities": {
+                        "tools": {},
+                        "resources": {},
+                        "extensions": {"io.modelcontextprotocol/ui": {}},
+                    },
+                    "serverInfo": {
+                        "name": "codex-enhanced-antigravity",
+                        "version": VERSION,
+                        "icons": SIDEBAR_ICONS,
+                    },
                 },
             )
         elif method == "ping":

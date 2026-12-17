@@ -28,17 +28,21 @@ class McpServerAndPanelTests(IsolatedCETestCase):
         )
         self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", "replace"))
         rows = {row["id"]: row for row in map(json.loads, proc.stdout.decode("utf-8").splitlines())}
-        self.assertEqual(rows[1]["result"]["protocolVersion"], "2026-07-28")
+        self.assertEqual(rows[1]["result"]["protocolVersion"], "2025-11-25")
+        self.assertEqual(rows[1]["result"]["capabilities"]["extensions"]["io.modelcontextprotocol/ui"], {})
+        self.assertTrue(rows[1]["result"]["serverInfo"].get("icons"))
         tools = {t["name"]: t for t in rows[3]["result"]["tools"]}
         self.assertEqual(len(tools), 12)
         self.assertEqual(
             tools["antigravity_sidebar"]["_meta"]["openai/ui"]["entrypoints"],
             [{"type": "global"}],
         )
+        self.assertTrue(tools["antigravity_sidebar"].get("icons"))
         self.assertEqual(
             tools["antigravity_panel"]["_meta"]["openai/ui"]["entrypoints"],
             [{"type": "thread"}],
         )
+        self.assertTrue(tools["antigravity_panel"].get("icons"))
         self.assertEqual(tools["antigravity_panel_data"]["_meta"]["ui"]["visibility"], ["app"])
         self.assertEqual(tools["antigravity_panel_send"]["_meta"]["ui"]["visibility"], ["app"])
 

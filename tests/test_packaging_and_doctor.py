@@ -1,10 +1,13 @@
 import json
+import os
+from pathlib import Path
+import shutil
 import sys
 import unittest
 
 from _support import IsolatedCETestCase, REPO
 from ce.doctor import run_doctor
-from ce.installer import unmerge_hooks_file
+from ce.installer import _pin_installed_python_command, unmerge_hooks_file
 
 sys.path.insert(0, str(REPO / "scripts"))
 import build_dist  # noqa: E402
@@ -22,6 +25,33 @@ class PackagingAndDoctorTests(IsolatedCETestCase):
         self.assertEqual(by_name["mcp_config"]["status"], "PASS")
         self.assertEqual(by_name["monitor_ui"]["status"], "PASS")
         self.assertEqual(by_name["mcp_handshake"]["status"], "PASS")
+        mcp_cfg = json.loads((REPO / "plugins" / "codex-enhanced" / "mcp.json").read_text(encoding="utf-8"))
+        srv_cfg = mcp_cfg["mcpServers"]["antigravity"]
+        self.assertNotIn("env_vars", srv_cfg)
+        self.assertEqual(srv_cfg["env"]["PYTHONDONTWRITEBYTECODE"], "1")
+
+    def test_pin_installed_python_command(self):
+        plugin_dir = self.root / "cached-plugin"
+        (plugin_dir / "scripts").mkdir(parents=True)
+        shutil.copy2(
+            REPO / "plugins" / "codex-enhanced" / "scripts" / "mcp_launcher.cmd",
+            plugin_dir / "scripts" / "mcp_launcher.cmd",
+        )
+        src = json.loads((REPO / "plugins" / "codex-enhanced" / "mcp.json").read_text(encoding="utf-8"))
+        (plugin_dir / "mcp.json").write_text(json.dumps(src), encoding="utf-8")
+        res = _pin_installed_python_command(plugin_dir, codex_home_dir=self.codex)
+        self.assertTrue(res["changed"])
+        saved = json.loads((plugin_dir / "mcp.json").read_text(encoding="utf-8"))
+        saved_srv = saved["mcpServers"]["antigravity"]
+        if os.name == "nt":
+            self.assertEqual(saved_srv["command"], "cmd.exe")
+            self.assertEqual(saved_srv["args"], ["/d", "/s", "/c", "call", r"scripts\mcp_launcher.cmd"])
+            self.assertEqual(saved_srv["env"]["CE_PYTHON"], str(Path(sys.executable).resolve()))
+            self.assertEqual(saved_srv["env"]["USERPROFILE"], str(Path.home()))
+        else:
+            self.assertEqual(saved_srv["command"], "python3")
+            self.assertTrue(saved_srv["env"]["HOME"])
+        self.assertEqual(saved_srv["env"]["CODEX_HOME"], str(self.codex))
 
     def test_unmerge_legacy_hooks_preserves_other_hooks(self):
         hooks_file = self.codex / "hooks.json"

@@ -6,6 +6,7 @@ import os
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -137,6 +138,74 @@ def _run_codex_cli(codex_bin: Path, args: list[str], c_home: Path) -> subprocess
     )
 
 
+def _pin_installed_python_command(
+    installed_path: Path,
+    python_exe: str | None = None,
+    codex_home_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Configure bare-command launcher and host env in cached mcp.json."""
+    target = installed_path / "mcp.json"
+    exe = Path(python_exe or sys.executable).resolve()
+    if not target.is_file():
+        return {"step": "pin_python_command", "target": str(target), "command": str(exe), "changed": False}
+    try:
+        valid_exe = exe.is_file() and exe.stat().st_size > 0
+    except OSError:
+        valid_exe = False
+
+    doc = json.loads(target.read_text(encoding="utf-8"))
+    servers = doc.get("mcpServers")
+    if not isinstance(servers, dict):
+        return {"step": "pin_python_command", "target": str(target), "command": str(exe), "changed": False}
+    srv = servers.get("antigravity")
+    if not isinstance(srv, dict):
+        return {"step": "pin_python_command", "target": str(target), "command": str(exe), "changed": False}
+
+    changed = False
+    current = str(srv.get("command") or "").strip()
+    launcher = installed_path / "scripts" / "mcp_launcher.cmd"
+    if os.name == "nt":
+        if launcher.is_file():
+            desired_args = ["/d", "/s", "/c", "call", r"scripts\mcp_launcher.cmd"]
+            if current != "cmd.exe":
+                srv["command"] = "cmd.exe"
+                changed = True
+            if srv.get("args") != desired_args:
+                srv["args"] = desired_args
+                changed = True
+    elif current == "python":
+        srv["command"] = "python3"
+        changed = True
+
+    env_map = dict(srv.get("env")) if isinstance(srv.get("env"), dict) else {}
+    home_str = str(Path.home())
+    desired_env = {
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "HOME": home_str,
+    }
+    if os.name == "nt":
+        desired_env["USERPROFILE"] = home_str
+    if valid_exe:
+        desired_env["CE_PYTHON"] = str(exe)
+    if codex_home_dir is not None:
+        desired_env["CODEX_HOME"] = str(codex_home_dir)
+    for k, v in desired_env.items():
+        if env_map.get(k) != v:
+            env_map[k] = v
+            changed = True
+    if changed:
+        srv["env"] = env_map
+        _atomic_write_json(target, doc)
+
+    return {
+        "step": "pin_python_command",
+        "target": str(target),
+        "command": str(srv.get("command") or ""),
+        "env_keys": sorted(env_map.keys()),
+        "changed": changed,
+    }
+
+
 def install_plugin(
     explicit_codex_home: str | Path | None = None,
     dry_run: bool = False,
@@ -164,6 +233,7 @@ def install_plugin(
         ],
     }
 
+    cache_dir = c_home / "plugins" / "cache" / MARKETPLACE_NAME / PLUGIN_NAME
     if not dry_run:
         c_home.mkdir(parents=True, exist_ok=True)
         r1 = _run_codex_cli(codex_bin, ["plugin", "marketplace", "add", str(mkt_root), "--json"], c_home)
@@ -171,10 +241,29 @@ def install_plugin(
             raise RuntimeError(f"marketplace add failed: {r1.stderr or r1.stdout}")
         report["steps"].append({"step": "marketplace_add", "output": json.loads(r1.stdout)})
 
+        if cache_dir.exists():
+            rm = _run_codex_cli(codex_bin, ["plugin", "remove", f"{PLUGIN_NAME}@{MARKETPLACE_NAME}", "--json"], c_home)
+            report["steps"].append({
+                "step": "plugin_remove_existing",
+                "returncode": rm.returncode,
+                "output": rm.stdout or rm.stderr,
+            })
+
         r2 = _run_codex_cli(codex_bin, ["plugin", "add", f"{PLUGIN_NAME}@{MARKETPLACE_NAME}", "--json"], c_home)
         if r2.returncode != 0:
             raise RuntimeError(f"plugin add failed: {r2.stderr or r2.stdout}")
-        report["steps"].append({"step": "plugin_add", "output": json.loads(r2.stdout)})
+        add_out = json.loads(r2.stdout)
+        report["steps"].append({"step": "plugin_add", "output": add_out})
+
+        installed_raw = add_out.get("installedPath")
+        if installed_raw:
+            installed_path = Path(installed_raw)
+        elif cache_dir.is_dir():
+            versions = sorted((p for p in cache_dir.iterdir() if p.is_dir()), key=lambda p: p.stat().st_mtime, reverse=True)
+            installed_path = versions[0] if versions else cache_dir
+        else:
+            installed_path = cache_dir
+        report["steps"].append(_pin_installed_python_command(installed_path, codex_home_dir=c_home))
     else:
         report["steps"].append({"step": "marketplace_add", "dry_run": True})
         report["steps"].append({"step": "plugin_add", "dry_run": True})
