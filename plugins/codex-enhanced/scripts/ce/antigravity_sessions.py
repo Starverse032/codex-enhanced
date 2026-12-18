@@ -398,6 +398,68 @@ def _summarize_run(entry: dict[str, Any], *, bridge_dir: str | Path | None = Non
     return out
 
 
+def _enrich_from_transcript(
+    item: dict[str, Any],
+    *,
+    roots: list[Path] | None = None,
+) -> dict[str, Any]:
+    cid = str(item.get("conversation_id") or "").strip()
+    if not cid:
+        return item
+    parsed = parse_antigravity_transcript(cid, roots=roots, max_turns=40, include_tool_calls=False)
+    if not parsed.get("found"):
+        return item
+
+    turns = parsed.get("turns") or []
+    first_prompt = ""
+    last_reply = ""
+    last_turn_active = False
+    max_ts = 0.0
+    min_ts = 0.0
+    for turn in turns:
+        if not first_prompt and str(turn.get("user_prompt") or "").strip():
+            first_prompt = str(turn["user_prompt"]).strip()
+        if str(turn.get("assistant_reply") or "").strip():
+            last_reply = str(turn["assistant_reply"]).strip()
+        for key in ("prompt_timestamp", "reply_timestamp"):
+            ts_val = to_epoch_seconds(turn.get(key))
+            if ts_val:
+                min_ts = ts_val if not min_ts else min(min_ts, ts_val)
+                max_ts = max(max_ts, ts_val)
+    if turns:
+        last_turn_active = bool(turns[-1].get("active"))
+
+    if (not item.get("display_title") or item.get("display_title") == cid[:12]) and first_prompt:
+        item["display_title"] = short_text(first_prompt, 72)
+    if not item.get("model") and parsed.get("model"):
+        item["model"] = str(parsed["model"])
+    if not item.get("last_message_preview") and last_reply:
+        item["last_message_preview"] = short_text(last_reply, 220)
+    if item.get("backend") == "antigravity-host" and item.get("status") == "running":
+        pstatus = str(parsed.get("status") or "")
+        if pstatus in TERMINAL_STATUSES or (last_reply and not last_turn_active):
+            item["status"] = pstatus if pstatus in TERMINAL_STATUSES else "ok"
+            item["active"] = False
+            item["phase"] = item["status"]
+    if not float(item.get("created_at") or 0) and min_ts:
+        item["created_at"] = min_ts
+    if max_ts and max_ts > float(item.get("updated_at") or 0):
+        item["updated_at"] = max_ts
+
+    tpath_raw = parsed.get("transcript_path")
+    if tpath_raw and not float(item.get("updated_at") or 0):
+        try:
+            st = Path(tpath_raw).stat()
+            item["updated_at"] = st.st_mtime
+            if not float(item.get("created_at") or 0):
+                item["created_at"] = st.st_ctime
+        except OSError:
+            pass
+
+    item["dot_state"], item["dot_hint"] = _compute_dot(item)
+    return item
+
+
 def list_antigravity_sessions(
     *,
     workdir: str | None = None,
@@ -478,7 +540,66 @@ def list_antigravity_sessions(
             "run_count": 1,
         }
         item["dot_state"], item["dot_hint"] = _compute_dot(item)
-        sessions.append(item)
+        sessions.append(_enrich_from_transcript(item))
+
+    if scope == "all" and not target_wkey:
+        candidates: list[tuple[float, str, Path]] = []
+        for root in antigravity_data_roots():
+            brain_dir = root / "brain"
+            if not brain_dir.is_dir():
+                continue
+            try:
+                for cdir in brain_dir.iterdir():
+                    if not cdir.is_dir() or cdir.name in seen_cids or not VALID_CONV_ID.fullmatch(cdir.name):
+                        continue
+                    tfile = cdir / ".system_generated" / "logs" / "transcript.jsonl"
+                    if not tfile.is_file():
+                        continue
+                    try:
+                        st = tfile.stat()
+                        candidates.append((st.st_mtime, cdir.name, tfile))
+                    except OSError:
+                        continue
+            except OSError:
+                continue
+        candidates.sort(key=lambda entry: entry[0], reverse=True)
+        for mtime, cid, tfile in candidates[: max(1, min(int(limit or 40), 200))]:
+            if cid in seen_cids:
+                continue
+            seen_cids.add(cid)
+            try:
+                ctime = tfile.stat().st_ctime
+            except OSError:
+                ctime = mtime
+            item = {
+                "run_id": cid,
+                "run_dir": "",
+                "conversation_id": cid,
+                "parent_thread_id": "",
+                "display_title": cid[:12],
+                "status": "ok",
+                "active": False,
+                "phase": "ok",
+                "recent_action": "",
+                "completed_tool_count": 0,
+                "lane": "",
+                "workdir": "",
+                "workspace_key": "",
+                "backend": "antigravity-desktop",
+                "desktop_synced": True,
+                "model": "",
+                "effort": "",
+                "project_id": "",
+                "created_at": float(ctime or 0),
+                "updated_at": float(mtime or 0),
+                "duration_s": 0.0,
+                "last_message_preview": "",
+                "changed_files": [],
+                "errors": [],
+                "run_count": 1,
+            }
+            item["dot_state"], item["dot_hint"] = _compute_dot(item)
+            sessions.append(_enrich_from_transcript(item))
 
     sessions.sort(key=lambda s: (not s["active"], -float(s["updated_at"] or 0)))
     return sessions[: max(1, min(int(limit or 40), 200))]

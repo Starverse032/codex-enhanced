@@ -1,11 +1,13 @@
 import json
 import os
+from pathlib import Path
 import subprocess
 import sys
+import time
 import unittest
 
 from _support import IsolatedCETestCase, MCP
-from ce import bridge_store
+from ce import antigravity_backend, antigravity_sessions, bridge_store
 
 
 class McpServerAndPanelTests(IsolatedCETestCase):
@@ -17,6 +19,7 @@ class McpServerAndPanelTests(IsolatedCETestCase):
             {"jsonrpc": "2.0", "id": 3, "method": "tools/list"},
             {"jsonrpc": "2.0", "id": 4, "method": "resources/list"},
             {"jsonrpc": "2.0", "id": 5, "method": "resources/read", "params": {"uri": "ui://codex-enhanced/antigravity-monitor.html"}},
+            {"jsonrpc": "2.0", "id": 6, "method": "resources/templates/list"},
         ]
         payload = "".join(json.dumps(r) + "\n" for r in requests).encode("utf-8")
         proc = subprocess.run(
@@ -52,6 +55,7 @@ class McpServerAndPanelTests(IsolatedCETestCase):
         self.assertEqual(content["mimeType"], "text/html;profile=mcp-app")
         self.assertEqual(content["_meta"]["openai/ui"]["preferredDisplayMode"], "fullscreen")
         self.assertIn("window.__MCP_EXT_APPS__", content["text"])
+        self.assertEqual(rows[6]["result"], {"resourceTemplates": []})
 
     def test_mcp_panel_and_read_session_with_meta_thread(self):
         cid = "ag-conv-meta-1"
@@ -112,6 +116,56 @@ class McpServerAndPanelTests(IsolatedCETestCase):
         read_res = rows[3]["result"]["structuredContent"]
         self.assertEqual(read_res["turns"][0]["user_prompt"], "Hello AG")
         self.assertEqual(read_res["turns"][0]["assistant_reply"], "Hi Codex")
+
+    def test_mcp_panel_send_allows_empty_workdir_on_desktop_sidecar(self):
+        cid = "ag-conv-noworkdir-1"
+        log_dir = self.ag_app / "brain" / cid / ".system_generated" / "logs"
+        log_dir.mkdir(parents=True)
+        (log_dir / "transcript.jsonl").write_text(
+            json.dumps({"step_index": 0, "type": "USER_INPUT", "status": "DONE", "content": "No workdir session"}) + "\n"
+            + json.dumps({"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "content": "Ready"}) + "\n",
+            encoding="utf-8",
+        )
+        bridge_store.write_heartbeat("antigravity-desktop-sidecar", {"conversation_service": True}, explicit_dir=self.bridge)
+
+        requests = [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}},
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "antigravity_panel_send",
+                    "arguments": {"conversation_id": cid, "prompt": "Continue on Desktop"},
+                },
+            },
+        ]
+        payload = "".join(json.dumps(r) + "\n" for r in requests).encode("utf-8")
+        proc = subprocess.run(
+            [sys.executable, "-I", "-B", str(MCP)],
+            input=payload,
+            env=os.environ.copy(),
+            capture_output=True,
+            timeout=10,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", "replace"))
+        rows = {row["id"]: row for row in map(json.loads, proc.stdout.decode("utf-8").splitlines())}
+        send_msg = rows[2]["result"]
+        self.assertFalse(send_msg["isError"], send_msg)
+        sc = send_msg["structuredContent"]
+        self.assertEqual(sc["backend"], "desktop-sidecar")
+        self.assertTrue(sc["accepted"])
+        rdir = Path(sc["run_dir"])
+        (rdir / "cancel.request").write_text("1", encoding="utf-8")
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            job = bridge_store.claim_next_job("antigravity", explicit_dir=self.bridge)
+            if job:
+                bridge_store.complete_job(job["job_id"], error="test cleanup", explicit_dir=self.bridge)
+            st = antigravity_backend.status_run(str(rdir))
+            if st.get("status") in antigravity_sessions.TERMINAL_STATUSES:
+                break
+            time.sleep(0.05)
 
 
 if __name__ == "__main__":

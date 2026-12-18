@@ -405,6 +405,7 @@
     capabilities: {},
     booted: false,
     inFlightRead: false,
+    userToggledScope: false,
     layout: 'list',
     timer: null,
   };
@@ -656,7 +657,8 @@
   }
 
   function updateComposer(run) {
-    const enabled = Boolean(run && (run.conversation_id || run.run_dir) && run.workdir);
+    const canSidecarResume = Boolean(state.snapshot && state.snapshot.sidecar_alive && run && run.conversation_id);
+    const enabled = Boolean(run && (run.conversation_id || run.run_dir) && (run.workdir || canSidecarResume));
     els.composerBox.classList.toggle('disabled', !enabled);
     els.composerInput.disabled = !enabled;
     els.composerBackendSelect.disabled = !enabled;
@@ -676,6 +678,17 @@
       const snapRes = await callServer('antigravity_panel_data', { action: 'snapshot', scope: state.scope, search: state.search, limit: 40 });
       const snap = snapRes?.structuredContent;
       if (snap) {
+        if (
+          !state.userToggledScope
+          && state.scope === 'current'
+          && !snap.active_thread_id
+          && (snap.counts?.current_subagents || 0) === 0
+          && (snap.counts?.all_subagents || 0) > 0
+        ) {
+          state.scope = 'all';
+          state.inFlightRead = false;
+          return refreshAll();
+        }
         state.snapshot = snap;
         const runs = snap.runs || [];
         if (!selectionKey() && runs.length) {
@@ -725,6 +738,7 @@
   }
 
   els.scopeToggleBtn.addEventListener('click', () => {
+    state.userToggledScope = true;
     state.scope = state.scope === 'current' ? 'all' : 'current';
     state.selectedConvId = '';
     state.selectedRunDir = '';
@@ -824,17 +838,21 @@
     if (!prompt || !selectionKey()) return;
     els.composerSendBtn.disabled = true;
     try {
-      await callServer('antigravity_panel_send', {
+      const sendRes = await callServer('antigravity_panel_send', {
         prompt,
         conversation_id: state.selectedConvId,
         run_dir: state.selectedRunDir,
         backend: els.composerBackendSelect.value,
       });
+      if (sendRes?.isError) {
+        const msg = sendRes?.structuredContent?.errors?.[0] || sendRes?.content?.[0]?.text || '发送失败';
+        throw new Error(msg);
+      }
       els.composerInput.value = '';
       showToast('已发送至 Antigravity');
       refreshAll();
     } catch (err) {
-      showToast('发送失败');
+      showToast(err?.message ? `发送失败: ${err.message}` : '发送失败');
     } finally {
       updateComposer(state.detail?.run);
     }
@@ -850,12 +868,20 @@
 
   app.onhostcontextchanged = (ctx) => applyHostContext(ctx);
   app.ontoolinput = ({ arguments: args }) => {
-    if (args?.scope) state.scope = args.scope;
+    if (args?.scope) {
+      state.userToggledScope = true;
+      state.scope = args.scope;
+    }
     if (args?.conversation_id) state.selectedConvId = args.conversation_id;
     if (args?.run_dir) state.selectedRunDir = args.run_dir;
     if (state.booted) refreshAll();
   };
-  app.ontoolresult = () => {
+  app.ontoolresult = (result) => {
+    const sc = result?.structuredContent;
+    const snapScope = sc?.scope || sc?.snapshot?.scope;
+    if (snapScope && !state.userToggledScope) {
+      state.scope = snapScope;
+    }
     if (state.booted && !state.inFlightRead) refreshAll();
   };
 

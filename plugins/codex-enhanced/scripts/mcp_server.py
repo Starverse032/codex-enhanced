@@ -413,7 +413,8 @@ class Service:
             run_info = detail["run"]
             target_cid = cid or str(run_info.get("conversation_id") or "")
             target_workdir = workdir or str(run_info.get("workdir") or "")
-            if not target_workdir:
+            req_backend = str(fields.get("backend") or "").strip().lower()
+            if not target_workdir and not (target_cid and req_backend != "cli"):
                 raise ValueError("target session has no recorded workdir")
             sub = submit_run(
                 workdir=target_workdir,
@@ -555,6 +556,8 @@ def main() -> None:
                     ]
                 },
             )
+        elif method == "resources/templates/list":
+            send(identifier, result={"resourceTemplates": []})
         elif method == "resources/read":
             uri = params.get("uri")
             if uri != PANEL_URI:

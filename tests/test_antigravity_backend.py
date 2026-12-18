@@ -131,6 +131,79 @@ class AntigravityBackendTests(IsolatedCETestCase):
         self.assertEqual(res["conversation_id"], cid)
         self.assertEqual(res["final_message"], "Synced reply from Antigravity Desktop.")
 
+    def test_desktop_sidecar_waits_past_initial_idle_for_resume_turn(self):
+        cid = "ag-desktop-resume-8"
+        log_dir = self.ag_app / "brain" / cid / ".system_generated" / "logs"
+        log_dir.mkdir(parents=True)
+        tfile = log_dir / "transcript.jsonl"
+        initial_lines = [
+            json.dumps({"step_index": 0, "type": "USER_INPUT", "status": "DONE", "content": "Initial prompt"}),
+            json.dumps({"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "model": "gemini-4-neon-high", "content": "Initial reply"}),
+        ]
+        tfile.write_text("\n".join(initial_lines) + "\n", encoding="utf-8")
+        bridge_store.write_heartbeat("antigravity-desktop-sidecar", {"conversation_service": True}, explicit_dir=self.bridge)
+
+        stop = threading.Event()
+
+        def sidecar_sim():
+            polls = 0
+            while not stop.is_set():
+                job = bridge_store.claim_next_job("antigravity", explicit_dir=self.bridge)
+                if job:
+                    if job["action"] == "send_message":
+                        bridge_store.complete_job(
+                            job["job_id"],
+                            result={"conversation_id": cid, "desktop_synced": True},
+                            explicit_dir=self.bridge,
+                        )
+                    elif job["action"] == "get_conversation":
+                        polls += 1
+                        if polls == 1:
+                            state = "RUN_STATE_IDLE"
+                        elif polls == 2:
+                            state = "RUN_STATE_RUNNING"
+                            tfile.write_text(
+                                "\n".join(
+                                    initial_lines
+                                    + [
+                                        json.dumps({"step_index": 2, "type": "USER_INPUT", "status": "DONE", "content": "Follow-up prompt"}),
+                                        json.dumps({"step_index": 3, "type": "PLANNER_RESPONSE", "status": "DONE", "model": "gemini-4-neon-high", "content": "Second turn reply"}),
+                                    ]
+                                )
+                                + "\n",
+                                encoding="utf-8",
+                            )
+                        else:
+                            state = "RUN_STATE_IDLE"
+                        bridge_store.complete_job(
+                            job["job_id"],
+                            result={"conversation_id": cid, "conversation": {"id": cid, "state": {"runState": state}}},
+                            explicit_dir=self.bridge,
+                        )
+                time.sleep(0.05)
+
+        worker = threading.Thread(target=sidecar_sim, daemon=True)
+        worker.start()
+        try:
+            res = antigravity_backend.submit_run(
+                workdir="",
+                task="Follow-up prompt",
+                resume=cid,
+                backend="desktop",
+                parent_thread_id="codex-thread-desk-2",
+                state_dir=self.data,
+                bridge_dir=self.bridge,
+                wait=True,
+            )
+        finally:
+            stop.set()
+            worker.join(timeout=2.0)
+
+        self.assertEqual(res["status"], "ok", res)
+        self.assertEqual(res["backend"], "desktop-sidecar")
+        self.assertEqual(res["conversation_id"], cid)
+        self.assertEqual(res["final_message"], "Second turn reply")
+
 
 if __name__ == "__main__":
     unittest.main()

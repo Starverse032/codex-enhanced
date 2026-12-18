@@ -186,7 +186,31 @@ def _execute_desktop_sidecar(run_dir: Path, req: dict[str, Any]) -> dict[str, An
     started = time.monotonic()
     bridge_dir = req.get("bridge_dir") or None
     resume_id = str(req.get("resume") or "").strip()
-    before_git = _git_status_map(Path(req["workdir"]))
+    workdir_str = str(req.get("workdir") or "").strip()
+    before_git = _git_status_map(Path(workdir_str)) if workdir_str else {}
+    before_transcript = (
+        parse_antigravity_transcript(resume_id, max_turns=200, include_tool_calls=False)
+        if resume_id
+        else {}
+    )
+    before_turns = before_transcript.get("turns") or []
+    before_turn_count = len(before_turns)
+    before_last_reply = str(before_turns[-1].get("assistant_reply") or "").strip() if before_turns else ""
+
+    def _extract_new_reply(parsed: dict[str, Any]) -> tuple[bool, str]:
+        if not parsed.get("found"):
+            return False, ""
+        turns = parsed.get("turns") or []
+        if not turns:
+            return False, ""
+        last_reply = str(turns[-1].get("assistant_reply") or "").strip()
+        if not last_reply:
+            return False, ""
+        if not resume_id:
+            return True, last_reply
+        if len(turns) > before_turn_count or last_reply != before_last_reply:
+            return True, last_reply
+        return False, ""
 
     _write_progress(run_dir, conversation_id=resume_id, phase="dispatching", recent_action="Sending to Antigravity Desktop")
     if resume_id:
@@ -198,7 +222,6 @@ def _execute_desktop_sidecar(run_dir: Path, req: dict[str, Any]) -> dict[str, An
                 "prompt": req["task"],
                 "workdir": req["workdir"],
                 "model": req.get("model") or "",
-                "title": req.get("title") or "",
                 "parent_host": "codex",
                 "parent_session_id": req.get("parent_thread_id") or "",
                 "run_dir": str(run_dir),
@@ -241,6 +264,9 @@ def _execute_desktop_sidecar(run_dir: Path, req: dict[str, Any]) -> dict[str, An
     deadline = time.monotonic() + float(req.get("timeout_s") or 900)
     status = "running"
     errors: list[str] = []
+    saw_running = False
+    start_grace_s = min(6.0, max(1.0, float(req.get("timeout_s") or 900) * 0.25))
+    start_grace_deadline = min(deadline, time.monotonic() + start_grace_s)
     # Give ConversationService a brief moment to transition into RUNNING before polling IDLE.
     time.sleep(0.35)
     while True:
@@ -257,19 +283,34 @@ def _execute_desktop_sidecar(run_dir: Path, req: dict[str, Any]) -> dict[str, An
         if poll.get("status") == "completed":
             conv = (poll.get("result") or {}).get("conversation") or {}
             run_state = str((conv.get("state") or {}).get("runState") or "").upper()
-            if run_state == "RUN_STATE_IDLE":
-                status = "ok"
-                break
-            if run_state == "RUN_STATE_CANCELLING":
+            if run_state == "RUN_STATE_RUNNING":
+                saw_running = True
+            elif run_state == "RUN_STATE_CANCELLING":
                 status = "cancelled"
                 break
+            elif run_state == "RUN_STATE_IDLE":
+                transcript_now = parse_antigravity_transcript(conv_id, max_turns=200, include_tool_calls=False)
+                has_reply, _ = _extract_new_reply(transcript_now)
+                if saw_running or has_reply or time.monotonic() >= start_grace_deadline:
+                    status = "ok"
+                    break
         if time.monotonic() >= deadline:
             status = "timeout"
             errors.append("timed out waiting for Antigravity Desktop conversation to become idle")
             break
         time.sleep(0.6)
 
-    transcript = parse_antigravity_transcript(conv_id, max_turns=20, include_tool_calls=False)
+    transcript = parse_antigravity_transcript(conv_id, max_turns=200, include_tool_calls=False)
+    has_reply, _ = _extract_new_reply(transcript)
+    if status == "ok" and not has_reply:
+        flush_deadline = min(deadline, time.monotonic() + 3.0)
+        while time.monotonic() < flush_deadline:
+            time.sleep(0.4)
+            transcript = parse_antigravity_transcript(conv_id, max_turns=200, include_tool_calls=False)
+            has_reply, _ = _extract_new_reply(transcript)
+            if has_reply:
+                break
+
     final_message = ""
     model_used = str(req.get("model") or "")
     usage: dict[str, Any] = {}
@@ -280,7 +321,7 @@ def _execute_desktop_sidecar(run_dir: Path, req: dict[str, Any]) -> dict[str, An
         model_used = transcript.get("model") or model_used
         usage = transcript.get("usage") or {}
 
-    after_git = _git_status_map(Path(req["workdir"]))
+    after_git = _git_status_map(Path(workdir_str)) if workdir_str else {}
     changed_files = sorted(k for k, v in after_git.items() if before_git.get(k) != v)
     if final_message:
         (run_dir / "last-message.md").write_text(final_message, encoding="utf-8")
@@ -506,9 +547,6 @@ def submit_run(
     cfg, _, _ = load_config(Path(state_dir) if state_dir else None)
     ag_cfg = cfg["antigravity"]
 
-    wdir = Path(workdir).expanduser().resolve()
-    if not wdir.is_dir():
-        raise ValueError(f"workdir does not exist: {wdir}")
     prompt_text = str(task or "")
     if not prompt_text.strip():
         raise ValueError("task must be non-empty")
@@ -524,9 +562,20 @@ def submit_run(
     else:
         agy_exe = ""
 
+    raw_workdir = str(workdir or "").strip()
+    if raw_workdir:
+        wdir = Path(raw_workdir).expanduser().resolve()
+        if not wdir.is_dir():
+            raise ValueError(f"workdir does not exist: {wdir}")
+        wdir_str = str(wdir)
+    elif resume_id and resolved_backend == "desktop-sidecar":
+        wdir_str = ""
+    else:
+        raise ValueError("workdir does not exist: empty")
+
     resolved_project = str(project_id or "").strip()
-    if not resolved_project:
-        resolved_project = bridge_store.match_antigravity_project_id(wdir, antigravity_config_dir(), explicit_dir=eff_bridge)
+    if not resolved_project and wdir_str:
+        resolved_project = bridge_store.match_antigravity_project_id(wdir_str, antigravity_config_dir(), explicit_dir=eff_bridge)
 
     run_id = uuid.uuid4().hex
     root = runs_dir(eff_state)
@@ -547,7 +596,7 @@ def submit_run(
     req = {
         "run_id": run_id,
         "run_dir": str(run_dir),
-        "workdir": str(wdir),
+        "workdir": wdir_str,
         "task": prompt_text,
         "backend": backend or ag_cfg.get("backend") or "auto",
         "resolved_backend": resolved_backend,
@@ -589,7 +638,7 @@ def submit_run(
             "stdin": subprocess.DEVNULL,
             "stdout": log_handle,
             "stderr": log_handle,
-            "cwd": str(wdir),
+            "cwd": wdir_str or str(run_dir),
         }
         if os.name == "nt":
             popen_kwargs["creationflags"] = (

@@ -82,6 +82,53 @@ class AntigravitySessionTests(IsolatedCETestCase):
         self.assertIn("window.__MCP_EXT_APPS__", html)
         self.assertIn("#1a73e8", html.lower())
 
+    def test_bridge_host_session_enriched_from_transcript_and_desktop_scan(self):
+        host_cid = "ag-host-conv-1"
+        host_log = self.ag_app / "brain" / host_cid / ".system_generated" / "logs"
+        host_log.mkdir(parents=True)
+        (host_log / "transcript.jsonl").write_text(
+            "\n".join([
+                json.dumps({"step_index": 0, "type": "USER_INPUT", "status": "DONE", "created_at": "2026-12-17T08:00:00Z", "content": "Inspect server logs"}),
+                json.dumps({"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-17T08:00:06Z", "model": "gemini-4-neon-high", "content": "Done fixing bug"}),
+            ]) + "\n",
+            encoding="utf-8",
+        )
+        bridge_store.upsert_session(
+            "antigravity",
+            host_cid,
+            workdir=str(self.repo),
+            status="running",
+            backend="antigravity-host",
+            explicit_dir=self.bridge,
+        )
+
+        desk_cid = "ag-desk-only-2"
+        desk_log = self.ag_app / "brain" / desk_cid / ".system_generated" / "logs"
+        desk_log.mkdir(parents=True)
+        (desk_log / "transcript.jsonl").write_text(
+            "\n".join([
+                json.dumps({"step_index": 0, "type": "USER_INPUT", "status": "DONE", "content": "Desktop standalone task"}),
+                json.dumps({"step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE", "content": "Standalone reply"}),
+            ]) + "\n",
+            encoding="utf-8",
+        )
+
+        snap = antigravity_sessions.collect_monitor_snapshot(
+            scope="all",
+            bridge_dir=self.bridge,
+            state_dir=self.data,
+        )
+        by_cid = {r["conversation_id"]: r for r in snap["runs"]}
+        self.assertIn(host_cid, by_cid)
+        self.assertEqual(by_cid[host_cid]["display_title"], "Inspect server logs")
+        self.assertEqual(by_cid[host_cid]["status"], "ok")
+        self.assertFalse(by_cid[host_cid]["active"])
+        self.assertEqual(by_cid[host_cid]["last_message_preview"], "Done fixing bug")
+
+        self.assertIn(desk_cid, by_cid)
+        self.assertEqual(by_cid[desk_cid]["display_title"], "Desktop standalone task")
+        self.assertTrue(by_cid[desk_cid]["desktop_synced"])
+
 
 if __name__ == "__main__":
     unittest.main()
