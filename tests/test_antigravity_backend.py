@@ -94,9 +94,10 @@ class AntigravityBackendTests(IsolatedCETestCase):
                 job = bridge_store.claim_next_job("antigravity", explicit_dir=self.bridge)
                 if job:
                     if job["action"] == "create_conversation":
+                        self.assertFalse(job["payload"].get("sync_desktop"))
                         bridge_store.complete_job(
                             job["job_id"],
-                            result={"conversation_id": cid, "project_id": "ag-proj-9", "desktop_synced": True},
+                            result={"conversation_id": cid, "project_id": "ag-proj-9", "desktop_synced": bool(job["payload"].get("sync_desktop", False))},
                             explicit_dir=self.bridge,
                         )
                     elif job["action"] == "get_conversation":
@@ -127,9 +128,12 @@ class AntigravityBackendTests(IsolatedCETestCase):
 
         self.assertEqual(res["status"], "ok", res)
         self.assertEqual(res["backend"], "desktop-sidecar")
-        self.assertTrue(res["desktop_synced"])
+        self.assertFalse(res["desktop_synced"])
         self.assertEqual(res["conversation_id"], cid)
         self.assertEqual(res["final_message"], "Synced reply from Antigravity Desktop.")
+        # No phantom 32-hex run_id row should exist in bridge_store.sessions
+        all_sess = bridge_store.list_sessions(host="antigravity", explicit_dir=self.bridge)
+        self.assertEqual([s["session_id"] for s in all_sess], [cid])
 
     def test_desktop_sidecar_waits_past_initial_idle_for_resume_turn(self):
         cid = "ag-desktop-resume-8"
@@ -151,6 +155,7 @@ class AntigravityBackendTests(IsolatedCETestCase):
                 job = bridge_store.claim_next_job("antigravity", explicit_dir=self.bridge)
                 if job:
                     if job["action"] == "send_message":
+                        self.assertTrue(job["payload"].get("sync_desktop"))
                         bridge_store.complete_job(
                             job["job_id"],
                             result={"conversation_id": cid, "desktop_synced": True},
@@ -201,8 +206,65 @@ class AntigravityBackendTests(IsolatedCETestCase):
 
         self.assertEqual(res["status"], "ok", res)
         self.assertEqual(res["backend"], "desktop-sidecar")
+        self.assertTrue(res["desktop_synced"])
         self.assertEqual(res["conversation_id"], cid)
         self.assertEqual(res["final_message"], "Second turn reply")
+
+    def test_set_desktop_sync_updates_job_and_local_result(self):
+        cid = "ag-manual-sync-3"
+        run_dir = self.data / "runs" / "20261220T000000Z-abcdef123456"
+        run_dir.mkdir(parents=True)
+        (run_dir / "result.json").write_text(
+            json.dumps({
+                "run_id": "abcdef1234567890abcdef1234567890",
+                "run_dir": str(run_dir),
+                "status": "ok",
+                "backend": "desktop-sidecar",
+                "desktop_synced": False,
+                "conversation_id": cid,
+            }),
+            encoding="utf-8",
+        )
+        bridge_store.write_heartbeat("antigravity-desktop-sidecar", {"conversation_service": True}, explicit_dir=self.bridge)
+        seen_payloads = []
+        stop = threading.Event()
+
+        def sidecar_sim():
+            while not stop.is_set():
+                job = bridge_store.claim_next_job("antigravity", explicit_dir=self.bridge)
+                if job and job["action"] == "set_desktop_sync":
+                    seen_payloads.append(job["payload"])
+                    bridge_store.complete_job(
+                        job["job_id"],
+                        result={
+                            "conversation_id": job["payload"]["conversation_id"],
+                            "desktop_synced": bool(job["payload"]["synced"]),
+                            "archived": not bool(job["payload"]["synced"]),
+                        },
+                        explicit_dir=self.bridge,
+                    )
+                time.sleep(0.05)
+
+        worker = threading.Thread(target=sidecar_sim, daemon=True)
+        worker.start()
+        try:
+            res = antigravity_backend.set_desktop_sync(
+                cid,
+                synced=True,
+                run_dir=str(run_dir),
+                state_dir=self.data,
+                bridge_dir=self.bridge,
+            )
+        finally:
+            stop.set()
+            worker.join(timeout=2.0)
+
+        self.assertEqual(res["status"], "ok")
+        self.assertTrue(res["desktop_synced"])
+        self.assertFalse(res["archived"])
+        self.assertEqual(seen_payloads, [{"conversation_id": cid, "synced": True}])
+        saved = json.loads((run_dir / "result.json").read_text(encoding="utf-8"))
+        self.assertTrue(saved["desktop_synced"])
 
 
 if __name__ == "__main__":

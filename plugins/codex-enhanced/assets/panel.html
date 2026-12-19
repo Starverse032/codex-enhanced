@@ -166,7 +166,13 @@
     background: var(--surface-1); border: 1px solid var(--bd-subtle); color: var(--fg-2); font-size: 11px;
   }
   .topbar-chip.synced { border-color: rgba(52, 168, 83, 0.4); color: var(--ok-fg); }
-  .topbar-actions { grid-area: actions; min-width: 0; }
+  .topbar-actions { grid-area: actions; min-width: 0; display: flex; align-items: center; gap: 6px; }
+  .pill-btn {
+    display: inline-flex; align-items: center; height: 28px; padding: 0 12px; border-radius: 999px;
+    border: 1px solid var(--bd-subtle); background: var(--surface-1); color: var(--fg-1);
+    font-size: 12px; white-space: nowrap; transition: background-color 140ms ease, border-color 140ms ease;
+  }
+  .pill-btn:hover { background: var(--surface-hover); border-color: var(--accent); color: var(--accent); }
   .mobile-back {
     display: none; grid-area: back; min-height: 32px; align-items: center; gap: 4px;
     width: max-content; padding: 3px 8px; font-size: 13px;
@@ -551,7 +557,7 @@
         for (const r of group.items) {
           const selected = (r.conversation_id && r.conversation_id === state.selectedConvId) || (r.run_dir && r.run_dir === state.selectedRunDir);
           const cls = r.active ? 'status-running' : (r.dot_state === 'error' ? 'status-error' : (r.dot_state === 'new' ? 'status-new' : ''));
-          const stText = r.active ? '运行中' : (r.desktop_synced ? '桌面同步' : r.status);
+          const stText = r.active ? '运行中' : (r.dot_state === 'error' ? '失败' : (r.desktop_synced ? '桌面同步' : (r.status === 'ok' ? '已完成' : r.status)));
           html += `<button type="button" class="session-row ${cls} ${selected ? 'selected' : ''}" data-run="${esc(r.run_dir)}" data-conv="${esc(r.conversation_id)}" title="${esc(r.display_title)}">`;
           html += `<span class="g-dot"></span><span class="row-title">${esc(r.display_title)}</span><span class="row-state">${esc(stText)}</span>`;
           html += `</button>`;
@@ -580,16 +586,22 @@
     const chips = [];
     if (run.workdir) chips.push(`<span class="topbar-chip">${esc(run.workdir.split(/[/\\]/).filter(Boolean).pop() || run.workdir)}</span>`);
     if (run.desktop_synced) chips.push('<span class="topbar-chip synced">桌面端已同步</span>');
+    else if (run.backend === 'desktop-sidecar') chips.push('<span class="topbar-chip">仅面板可见</span>');
     else chips.push(`<span class="topbar-chip">${esc(run.backend || 'agy-cli')}</span>`);
     if (run.lane) chips.push(`<span class="topbar-chip">lane: ${esc(run.lane)}</span>`);
     els.topbarMeta.innerHTML = chips.join('');
     els.activeProgressBar.hidden = !run.active;
 
-    els.topbarActions.innerHTML = `
+    const canSyncToggle = Boolean(run.conversation_id && state.snapshot?.sidecar_alive);
+    const directSyncBtn = (canSyncToggle && !run.desktop_synced)
+      ? '<button type="button" class="pill-btn" data-action="sync-desktop">同步到桌面端</button>'
+      : '';
+    els.topbarActions.innerHTML = `${directSyncBtn}
       <details class="overflow-menu">
         <summary class="icon-btn" aria-label="更多操作">⋯</summary>
         <div class="menu-panel">
           <button type="button" data-action="refresh">刷新详情</button>
+          ${canSyncToggle ? `<button type="button" data-action="${run.desktop_synced ? 'unsync-desktop' : 'sync-desktop'}">${run.desktop_synced ? '从桌面端隐藏' : '同步到桌面端'}</button>` : ''}
           ${run.conversation_id ? '<button type="button" data-action="copy-id">复制会话 ID</button>' : ''}
           ${run.active && run.run_dir ? '<button type="button" class="danger" data-action="cancel">取消运行</button>' : ''}
         </div>
@@ -664,7 +676,7 @@
     els.composerBackendSelect.disabled = !enabled;
     els.composerSendBtn.disabled = !enabled || !els.composerInput.value.trim();
     els.composerModelTag.textContent = (run && run.model) ? run.model : '';
-    els.composerHint.textContent = (run && run.desktop_synced) ? '将同步到 Antigravity 桌面端' : (enabled ? '通过 agy CLI 续接' : '');
+    els.composerHint.textContent = (run && run.desktop_synced) ? '将同步到 Antigravity 桌面端' : (enabled ? '仅在监控面板续接（可手动同步桌面端）' : '');
   }
 
   async function callServer(name, args) {
@@ -792,6 +804,23 @@
     const action = btn.dataset.action;
     if (action === 'refresh') {
       refreshAll();
+    } else if ((action === 'sync-desktop' || action === 'unsync-desktop') && state.selectedConvId) {
+      const synced = action === 'sync-desktop';
+      try {
+        const res = await callServer('antigravity_sync_desktop', {
+          conversation_id: state.selectedConvId,
+          run_dir: state.selectedRunDir,
+          synced,
+        });
+        if (res?.isError) {
+          const msg = res?.structuredContent?.errors?.[0] || res?.content?.[0]?.text || '同步状态更新失败';
+          throw new Error(msg);
+        }
+        showToast(synced ? '已同步到 Antigravity 桌面端' : '已从 Antigravity 桌面端隐藏');
+        refreshAll();
+      } catch (err) {
+        showToast(err?.message ? `操作失败: ${err.message}` : '同步状态更新失败');
+      }
     } else if (action === 'copy-id' && state.selectedConvId) {
       await navigator.clipboard?.writeText(state.selectedConvId).catch(() => {});
       showToast('已复制会话 ID');

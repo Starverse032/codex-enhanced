@@ -18,7 +18,7 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 from ce import VERSION  # noqa: E402
-from ce.antigravity_backend import cancel_run, status_run, submit_run, wait_run  # noqa: E402
+from ce.antigravity_backend import cancel_run, set_desktop_sync, status_run, submit_run, wait_run  # noqa: E402
 from ce.antigravity_sessions import (  # noqa: E402
     collect_monitor_snapshot,
     format_panel_summary_text,
@@ -72,6 +72,7 @@ RUN_FIELDS = {
     "title": OPTIONAL_STRING,
     "timeout": integer(1, 3600),
     "add_dirs": STRINGS,
+    "sync_desktop": BOOL,
 }
 RUN_PATH = {"run_dir": STRING}
 
@@ -95,6 +96,7 @@ PANEL_SEND_FIELDS = {
     "backend": choice(VALID_BACKENDS),
     "model": OPTIONAL_STRING,
     "effort": choice(VALID_EFFORTS),
+    "sync_desktop": BOOL,
 }
 
 SIDEBAR_META = {
@@ -245,6 +247,17 @@ TOOLS: dict[str, dict[str, Any]] = {
             ("prompt",),
             meta=APP_ONLY_UI_META,
         ),
+        definition(
+            "antigravity_sync_desktop",
+            "Show or hide an Antigravity subagent conversation in the Antigravity Desktop sidebar.",
+            {
+                "conversation_id": STRING,
+                "synced": BOOL,
+                "run_dir": OPTIONAL_STRING,
+            },
+            ("conversation_id",),
+            meta=MODEL_APP_META,
+        ),
     )
 }
 
@@ -332,10 +345,20 @@ class Service:
                 timeout=fields.get("timeout"),
                 add_dirs=fields.get("add_dirs"),
                 parent_thread_id=parent_thread,
+                sync_desktop=fields.get("sync_desktop"),
                 state_dir=state_dir,
                 bridge_dir=bridge_dir,
                 wait=(name == "antigravity_run"),
                 stop_event=self.closed,
+            )
+
+        if name == "antigravity_sync_desktop":
+            return set_desktop_sync(
+                fields["conversation_id"],
+                synced=bool(fields.get("synced", True)),
+                run_dir=fields.get("run_dir") or "",
+                state_dir=state_dir,
+                bridge_dir=bridge_dir,
             )
 
         if name == "antigravity_wait":
@@ -425,6 +448,7 @@ class Service:
                 resume=target_cid,
                 lane=str(run_info.get("lane") or ""),
                 parent_thread_id=parent_thread or str(run_info.get("parent_thread_id") or ""),
+                sync_desktop=fields["sync_desktop"] if "sync_desktop" in fields else bool(run_info.get("desktop_synced")),
                 state_dir=state_dir,
                 bridge_dir=bridge_dir,
                 wait=False,

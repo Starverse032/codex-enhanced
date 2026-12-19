@@ -67,7 +67,7 @@ class AntigravitySessionTests(IsolatedCETestCase):
         )
         self.assertEqual(len(snap["runs"]), 1)
         self.assertEqual(snap["runs"][0]["conversation_id"], "ag-conv-9")
-        self.assertTrue(snap["runs"][0]["desktop_synced"])
+        self.assertFalse(snap["runs"][0]["desktop_synced"])
 
         other_snap = antigravity_sessions.collect_monitor_snapshot(
             scope="current",
@@ -128,6 +128,77 @@ class AntigravitySessionTests(IsolatedCETestCase):
         self.assertIn(desk_cid, by_cid)
         self.assertEqual(by_cid[desk_cid]["display_title"], "Desktop standalone task")
         self.assertTrue(by_cid[desk_cid]["desktop_synced"])
+
+    def test_deduplicates_local_run_and_phantom_bridge_run_id_rows(self):
+        run_id = "0123456789abcdef0123456789abcdef"
+        real_cid = "11111111-2222-3333-4444-555555555555"
+        run_dir = self.data / "runs" / "20261220T000001Z-0123456789ab"
+        run_dir.mkdir(parents=True)
+        (run_dir / "request.json").write_text(
+            json.dumps({
+                "run_id": run_id,
+                "run_dir": str(run_dir),
+                "workdir": str(self.repo),
+                "task": "Fix bug",
+                "title": "Bug fix task",
+                "backend": "desktop",
+                "sync_desktop": False,
+                "parent_thread_id": "codex-parent-dedup",
+                "created_at": 1797700000.0,
+            }),
+            encoding="utf-8",
+        )
+        (run_dir / "result.json").write_text(
+            json.dumps({
+                "run_id": run_id,
+                "run_dir": str(run_dir),
+                "status": "running",
+                "backend": "desktop-sidecar",
+                "desktop_synced": False,
+                "conversation_id": "",
+                "updated_at": 1797700001.0,
+            }),
+            encoding="utf-8",
+        )
+        (run_dir / "progress.json").write_text(
+            json.dumps({"conversation_id": real_cid, "phase": "running", "updated_at": 1797700002.0}),
+            encoding="utf-8",
+        )
+        # Legacy phantom 32-hex run_id row AND real UUID row both sharing run_dir
+        bridge_store.upsert_session(
+            "antigravity",
+            run_id,
+            parent_host="codex",
+            parent_session_id="codex-parent-dedup",
+            workdir=str(self.repo),
+            title="Bug fix task",
+            status="running",
+            backend="desktop-sidecar",
+            run_dir=str(run_dir),
+            explicit_dir=self.bridge,
+        )
+        bridge_store.upsert_session(
+            "antigravity",
+            real_cid,
+            parent_host="codex",
+            parent_session_id="codex-parent-dedup",
+            workdir=str(self.repo),
+            title="Bug fix task",
+            status="running",
+            backend="desktop-sidecar",
+            run_dir=str(run_dir),
+            explicit_dir=self.bridge,
+        )
+        # Also a failed run with no local progress cid and only a phantom 32-hex row
+        snap = antigravity_sessions.collect_monitor_snapshot(
+            scope="current",
+            parent_thread_id="codex-parent-dedup",
+            bridge_dir=self.bridge,
+            state_dir=self.data,
+        )
+        self.assertEqual(len(snap["runs"]), 1)
+        self.assertEqual(snap["runs"][0]["conversation_id"], real_cid)
+        self.assertFalse(snap["runs"][0]["desktop_synced"])
 
 
 if __name__ == "__main__":

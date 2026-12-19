@@ -135,7 +135,7 @@ def _resolve_backend(requested: str, bridge_dir: str | None) -> str:
 def _sync_bridge(req: dict[str, Any], res: dict[str, Any], bridge_dir: str | None) -> None:
     try:
         workdir = str(req.get("workdir") or "")
-        conv_id = str(res.get("conversation_id") or req.get("resume") or res.get("run_id") or "")
+        conv_id = str(res.get("conversation_id") or req.get("resume") or "").strip()
         project_id = str(res.get("project_id") or req.get("project_id") or "")
         if workdir:
             bridge_store.upsert_project(
@@ -212,6 +212,8 @@ def _execute_desktop_sidecar(run_dir: Path, req: dict[str, Any]) -> dict[str, An
             return True, last_reply
         return False, ""
 
+    effective_sync = bool(resume_id) if req.get("sync_desktop") is None else bool(req.get("sync_desktop"))
+    desktop_synced = effective_sync
     _write_progress(run_dir, conversation_id=resume_id, phase="dispatching", recent_action="Sending to Antigravity Desktop")
     if resume_id:
         job_id = bridge_store.enqueue_job(
@@ -222,6 +224,7 @@ def _execute_desktop_sidecar(run_dir: Path, req: dict[str, Any]) -> dict[str, An
                 "prompt": req["task"],
                 "workdir": req["workdir"],
                 "model": req.get("model") or "",
+                "sync_desktop": effective_sync,
                 "parent_host": "codex",
                 "parent_session_id": req.get("parent_thread_id") or "",
                 "run_dir": str(run_dir),
@@ -241,23 +244,37 @@ def _execute_desktop_sidecar(run_dir: Path, req: dict[str, Any]) -> dict[str, An
                 "model": req.get("model") or "",
                 "title": req.get("title") or short_text(req["task"], 72),
                 "lane": req.get("lane") or "",
+                "sync_desktop": effective_sync,
                 "parent_host": "codex",
                 "parent_session_id": req.get("parent_thread_id") or "",
                 "run_dir": str(run_dir),
             },
             explicit_dir=bridge_dir,
         )
-        ack = bridge_store.wait_job(job_id, timeout_s=20.0, explicit_dir=bridge_dir)
+        ack = bridge_store.wait_job(job_id, timeout_s=30.0, explicit_dir=bridge_dir)
         if ack.get("status") != "completed":
             raise RuntimeError(ack.get("error") or f"Desktop sidecar job {ack.get('status')}")
         res_payload = ack.get("result") or {}
         conv_id = str(res_payload.get("conversation_id") or "")
         project_id = str(res_payload.get("project_id") or req.get("project_id") or "")
+        if "desktop_synced" in res_payload:
+            desktop_synced = bool(res_payload.get("desktop_synced"))
 
     if resume_id:
-        ack = bridge_store.wait_job(job_id, timeout_s=20.0, explicit_dir=bridge_dir)
+        ack = bridge_store.wait_job(job_id, timeout_s=30.0, explicit_dir=bridge_dir)
         if ack.get("status") != "completed":
             raise RuntimeError(ack.get("error") or f"Desktop sidecar send failed: {ack.get('status')}")
+        res_payload = ack.get("result") or {}
+        if "desktop_synced" in res_payload:
+            desktop_synced = bool(res_payload.get("desktop_synced"))
+
+    cur_res = safe_read_json(run_dir / "result.json", {})
+    if isinstance(cur_res, dict) and cur_res.get("run_id"):
+        cur_res["conversation_id"] = conv_id
+        cur_res["project_id"] = project_id
+        cur_res["desktop_synced"] = desktop_synced
+        cur_res["updated_at"] = time.time()
+        _atomic_write_json(run_dir / "result.json", cur_res)
 
     _write_progress(run_dir, conversation_id=conv_id, phase="running", recent_action="Running in Antigravity Desktop")
 
@@ -279,7 +296,7 @@ def _execute_desktop_sidecar(run_dir: Path, req: dict[str, Any]) -> dict[str, An
             {"conversation_id": conv_id},
             explicit_dir=bridge_dir,
         )
-        poll = bridge_store.wait_job(poll_id, timeout_s=10.0, explicit_dir=bridge_dir)
+        poll = bridge_store.wait_job(poll_id, timeout_s=15.0, explicit_dir=bridge_dir)
         if poll.get("status") == "completed":
             conv = (poll.get("result") or {}).get("conversation") or {}
             run_state = str((conv.get("state") or {}).get("runState") or "").upper()
@@ -298,7 +315,7 @@ def _execute_desktop_sidecar(run_dir: Path, req: dict[str, Any]) -> dict[str, An
             status = "timeout"
             errors.append("timed out waiting for Antigravity Desktop conversation to become idle")
             break
-        time.sleep(0.6)
+        time.sleep(1.8)
 
     transcript = parse_antigravity_transcript(conv_id, max_turns=200, include_tool_calls=False)
     has_reply, _ = _extract_new_reply(transcript)
@@ -331,7 +348,7 @@ def _execute_desktop_sidecar(run_dir: Path, req: dict[str, Any]) -> dict[str, An
         "run_dir": str(run_dir),
         "status": status,
         "backend": "desktop-sidecar",
-        "desktop_synced": True,
+        "desktop_synced": desktop_synced,
         "conversation_id": conv_id,
         "project_id": project_id,
         "model": model_used,
@@ -539,6 +556,7 @@ def submit_run(
     timeout: int | None = None,
     add_dirs: list[str] | None = None,
     parent_thread_id: str = "",
+    sync_desktop: bool | None = None,
     state_dir: str | Path | None = None,
     bridge_dir: str | Path | None = None,
     wait: bool = False,
@@ -593,6 +611,7 @@ def submit_run(
             raise ValueError(f"add_dir does not exist: {p}")
         validated_add_dirs.append(str(p))
 
+    effective_sync = bool(resume_id) if sync_desktop is None else bool(sync_desktop)
     req = {
         "run_id": run_id,
         "run_dir": str(run_dir),
@@ -606,6 +625,7 @@ def submit_run(
         "mode": str(mode if mode is not None else ag_cfg.get("mode") or ""),
         "sandbox": bool(ag_cfg.get("sandbox") if sandbox is None else sandbox),
         "resume": resume_id,
+        "sync_desktop": effective_sync,
         "project_id": resolved_project,
         "lane": str(lane or ""),
         "title": str(title or short_text(prompt_text, 72)),
@@ -622,7 +642,7 @@ def submit_run(
         "run_dir": str(run_dir),
         "status": "running",
         "backend": resolved_backend,
-        "desktop_synced": resolved_backend == "desktop-sidecar",
+        "desktop_synced": effective_sync if resolved_backend == "desktop-sidecar" else False,
         "conversation_id": resume_id,
         "project_id": resolved_project,
         "errors": [],
@@ -656,7 +676,8 @@ def submit_run(
 
     initial["worker_pid"] = proc.pid
     _atomic_write_json(run_dir / "result.json", initial)
-    _sync_bridge(req, initial, eff_bridge)
+    if resume_id:
+        _sync_bridge(req, initial, eff_bridge)
 
     if wait:
         res = wait_run(str(run_dir), timeout_s=min(timeout_s, 3600), stop_event=stop_event)
@@ -671,10 +692,69 @@ def submit_run(
         "run_id": run_id,
         "run_dir": str(run_dir),
         "backend": resolved_backend,
-        "desktop_synced": resolved_backend == "desktop-sidecar",
+        "desktop_synced": initial["desktop_synced"],
         "conversation_id": resume_id,
         "project_id": resolved_project,
         "accepted": True,
+    })
+
+
+def set_desktop_sync(
+    conversation_id: str,
+    *,
+    synced: bool = True,
+    run_dir: str = "",
+    state_dir: str | Path | None = None,
+    bridge_dir: str | Path | None = None,
+) -> dict[str, Any]:
+    cid = str(conversation_id or "").strip()
+    if not cid or not VALID_CONV_ID.fullmatch(cid):
+        raise ValueError("invalid conversation_id")
+    cfg, _, _ = load_config(Path(state_dir) if state_dir else None)
+    ag_cfg = cfg["antigravity"]
+    eff_bridge = str(bridge_dir or ag_cfg.get("bridgeDir") or "").strip() or None
+    eff_state = Path(state_dir or ag_cfg.get("stateDir") or "") if (state_dir or ag_cfg.get("stateDir")) else None
+    if not bridge_store.is_sidecar_alive(explicit_dir=eff_bridge):
+        raise RuntimeError(
+            "Antigravity Desktop Bridge Sidecar is not alive; enable antigravity-efficiency/bridge in Antigravity Desktop"
+        )
+    job_id = bridge_store.enqueue_job(
+        "antigravity",
+        "set_desktop_sync",
+        {"conversation_id": cid, "synced": bool(synced)},
+        explicit_dir=eff_bridge,
+    )
+    ack = bridge_store.wait_job(job_id, timeout_s=15.0, explicit_dir=eff_bridge)
+    if ack.get("status") != "completed":
+        raise RuntimeError(ack.get("error") or f"Desktop sidecar set_desktop_sync {ack.get('status')}")
+
+    updated_dirs: list[Path] = []
+    if str(run_dir or "").strip():
+        cand = Path(run_dir).expanduser().resolve()
+        if cand.is_dir():
+            updated_dirs.append(cand)
+    root = runs_dir(eff_state)
+    if root.is_dir():
+        for item in root.iterdir():
+            if not item.is_dir() or item in updated_dirs:
+                continue
+            res = safe_read_json(item / "result.json", {})
+            if isinstance(res, dict) and str(res.get("conversation_id") or "").strip() == cid:
+                updated_dirs.append(item)
+    now = time.time()
+    for rdir in updated_dirs:
+        res_path = rdir / "result.json"
+        res = safe_read_json(res_path, {})
+        if isinstance(res, dict) and res.get("run_id"):
+            res["desktop_synced"] = bool(synced)
+            res["updated_at"] = now
+            _atomic_write_json(res_path, res)
+
+    return redact({
+        "status": "ok",
+        "conversation_id": cid,
+        "desktop_synced": bool(synced),
+        "archived": not bool(synced),
     })
 
 

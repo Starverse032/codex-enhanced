@@ -35,7 +35,8 @@ class McpServerAndPanelTests(IsolatedCETestCase):
         self.assertEqual(rows[1]["result"]["capabilities"]["extensions"]["io.modelcontextprotocol/ui"], {})
         self.assertTrue(rows[1]["result"]["serverInfo"].get("icons"))
         tools = {t["name"]: t for t in rows[3]["result"]["tools"]}
-        self.assertEqual(len(tools), 12)
+        self.assertEqual(len(tools), 13)
+        self.assertIn("antigravity_sync_desktop", tools)
         self.assertEqual(
             tools["antigravity_sidebar"]["_meta"]["openai/ui"]["entrypoints"],
             [{"type": "global"}],

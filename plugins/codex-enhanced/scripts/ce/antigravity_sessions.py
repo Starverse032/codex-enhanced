@@ -363,7 +363,12 @@ def _summarize_run(entry: dict[str, Any], *, bridge_dir: str | Path | None = Non
     title = str(req.get("title") or "").strip() or short_text(prompt_head, 72) or str(res.get("run_id") or rdir.name)[:12]
     last_msg = str(res.get("final_message") or "") or safe_read_text(rdir / "last-message.md", max_bytes=1200)
     backend = str(res.get("backend") or req.get("backend") or "agy-cli")
-    desktop_synced = bool(res.get("desktop_synced") or backend == "desktop-sidecar")
+    if isinstance(res.get("desktop_synced"), bool):
+        desktop_synced = res["desktop_synced"]
+    elif isinstance(req.get("sync_desktop"), bool):
+        desktop_synced = req["sync_desktop"] and backend == "desktop-sidecar"
+    else:
+        desktop_synced = False
     workdir = str(req.get("workdir") or "")
     project_id = str(res.get("project_id") or req.get("project_id") or "")
     if not project_id and workdir:
@@ -460,6 +465,19 @@ def _enrich_from_transcript(
     return item
 
 
+_HEX_RUN_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+
+
+def _norm_run_dir(raw: str) -> str:
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    try:
+        return os.path.normcase(str(Path(text).expanduser().resolve()))
+    except OSError:
+        return os.path.normcase(text)
+
+
 def list_antigravity_sessions(
     *,
     workdir: str | None = None,
@@ -475,6 +493,7 @@ def list_antigravity_sessions(
 
     by_group: dict[str, list[dict[str, Any]]] = {}
     seen_cids: set[str] = set()
+    seen_run_dirs: set[str] = set()
     for entry in entries:
         summary = _summarize_run(entry, bridge_dir=bridge_dir)
         if scope == "current":
@@ -485,6 +504,9 @@ def list_antigravity_sessions(
         cid = summary["conversation_id"]
         if cid:
             seen_cids.add(cid)
+        nrdir = _norm_run_dir(summary["run_dir"])
+        if nrdir:
+            seen_run_dirs.add(nrdir)
         gkey = cid or summary["run_dir"]
         by_group.setdefault(gkey, []).append(summary)
 
@@ -505,13 +527,28 @@ def list_antigravity_sessions(
         limit=limit,
         explicit_dir=bridge_dir,
     )
+    bridge_real_by_rdir = {
+        _norm_run_dir(row.get("run_dir") or "")
+        for row in bridge_rows
+        if row.get("run_dir") and not _HEX_RUN_ID_RE.fullmatch(str(row.get("session_id") or ""))
+    }
     for row in bridge_rows:
-        cid = row.get("session_id") or ""
+        cid = str(row.get("session_id") or "").strip()
         if not cid or cid in seen_cids:
             continue
         if scope == "current" and (not target_parent or row.get("parent_session_id") != target_parent):
             continue
+        nrdir = _norm_run_dir(row.get("run_dir") or "")
+        if nrdir and nrdir in seen_run_dirs:
+            continue
+        if nrdir and _HEX_RUN_ID_RE.fullmatch(cid):
+            continue
+        if nrdir and cid in bridge_real_by_rdir:
+            continue
         seen_cids.add(cid)
+        if nrdir:
+            seen_run_dirs.add(nrdir)
+        row_backend = str(row.get("backend") or "antigravity-host")
         item = {
             "run_id": cid,
             "run_dir": row.get("run_dir") or "",
@@ -526,8 +563,8 @@ def list_antigravity_sessions(
             "lane": row.get("lane") or "",
             "workdir": row.get("workdir") or "",
             "workspace_key": row.get("workspace_key") or "",
-            "backend": row.get("backend") or "antigravity-host",
-            "desktop_synced": row.get("backend") in ("desktop-sidecar", "antigravity-host"),
+            "backend": row_backend,
+            "desktop_synced": row_backend in ("antigravity-host", "antigravity-desktop"),
             "model": row.get("model") or "",
             "effort": "",
             "project_id": "",

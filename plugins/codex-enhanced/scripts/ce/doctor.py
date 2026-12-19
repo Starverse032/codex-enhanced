@@ -197,7 +197,7 @@ def run_doctor(
                 timeout=10,
             )
             lines = [json.loads(line) for line in proc.stdout.decode("utf-8").splitlines() if line.strip()]
-            ok_mcp = proc.returncode == 0 and len(lines) == 3 and len(lines[1]["result"]["tools"]) == 12
+            ok_mcp = proc.returncode == 0 and len(lines) == 3 and len(lines[1]["result"]["tools"]) == 13
             checks.append({
                 "name": "mcp_handshake",
                 "status": "PASS" if ok_mcp else "FAIL",
