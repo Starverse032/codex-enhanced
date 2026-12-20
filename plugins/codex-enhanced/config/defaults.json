@@ -10,6 +10,12 @@
     "stateDir": "",
     "bridgeDir": ""
   },
+  "autoCompact": {
+    "enabled": false,
+    "thresholdPercent": 80,
+    "cooldownSeconds": 120,
+    "pollIntervalSeconds": 5
+  },
   "logging": {
     "level": "info",
     "redactSensitive": true

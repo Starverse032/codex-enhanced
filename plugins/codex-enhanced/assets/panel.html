@@ -146,6 +146,30 @@
     display: flex; align-items: center; justify-content: space-between; gap: 6px; min-height: 36px;
     padding: 6px 14px; border-top: 1px solid var(--bd-subtle); color: var(--fg-3); font-size: 11px;
   }
+  .auto-compact-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 7px 14px; border-top: 1px solid var(--bd-subtle); color: var(--fg-2); font-size: 11.5px;
+  }
+  .ac-toggle {
+    display: inline-flex; align-items: center; gap: 6px; cursor: pointer; user-select: none; min-width: 0;
+  }
+  .ac-toggle input {
+    appearance: none; -webkit-appearance: none; width: 28px; height: 16px; border-radius: 999px;
+    background: var(--bd-subtle); position: relative; cursor: pointer; flex: none;
+    transition: background-color 140ms ease; margin: 0;
+  }
+  .ac-toggle input::after {
+    content: ""; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%;
+    background: #fff; transition: transform 140ms ease;
+  }
+  .ac-toggle input:checked { background: var(--accent); }
+  .ac-toggle input:checked::after { transform: translateX(12px); }
+  .ac-threshold-wrap { display: inline-flex; align-items: center; gap: 3px; color: var(--fg-3); flex: none; }
+  .ac-threshold {
+    width: 44px; padding: 2px 5px; border-radius: 6px; border: 1px solid var(--bd-subtle);
+    background: var(--canvas-bg); color: var(--fg-1); font-size: 11.5px; text-align: right;
+  }
+  .ac-threshold:focus { outline: none; border-color: var(--accent); }
   .sync-pill { display: inline-flex; align-items: center; gap: 6px; }
   .sync-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--fg-3); }
   .sync-dot.online { background: var(--g-green); }
@@ -346,6 +370,16 @@
     </div>
     <div class="sidebar-section-label"><span id="listSectionLabel">项目</span><span id="listUpdatedAt"></span></div>
     <div class="session-list" id="sessionList"></div>
+    <div class="auto-compact-bar" title="Codex 对话结束后，若上下文占用达到阈值则自动压缩">
+      <label class="ac-toggle">
+        <input type="checkbox" id="autoCompactToggle" aria-label="开启 Codex 全局自动压缩" />
+        <span>自动压缩</span>
+      </label>
+      <span class="ac-threshold-wrap">
+        <input type="number" class="ac-threshold" id="autoCompactThreshold" min="50" max="95" step="5" value="80" aria-label="自动压缩阈值百分比" />
+        <span>%</span>
+      </span>
+    </div>
     <div class="sidebar-foot">
       <span class="sync-pill"><span class="sync-dot" id="syncDot"></span><span id="syncText">检查同步中</span></span>
       <span id="activeConvHint"></span>
@@ -411,6 +445,7 @@
     capabilities: {},
     booted: false,
     inFlightRead: false,
+    savingAutoCompact: false,
     userToggledScope: false,
     layout: 'list',
     timer: null,
@@ -427,6 +462,8 @@
     searchInput: document.getElementById('searchInput'),
     listUpdatedAt: document.getElementById('listUpdatedAt'),
     sessionList: document.getElementById('sessionList'),
+    autoCompactToggle: document.getElementById('autoCompactToggle'),
+    autoCompactThreshold: document.getElementById('autoCompactThreshold'),
     syncDot: document.getElementById('syncDot'),
     syncText: document.getElementById('syncText'),
     activeConvHint: document.getElementById('activeConvHint'),
@@ -533,6 +570,15 @@
     els.syncDot.className = `sync-dot ${sidecarAlive ? 'online' : ''}`;
     els.syncText.textContent = sidecarAlive ? 'Desktop Sidecar 已连接' : 'agy CLI 模式';
     els.activeConvHint.textContent = snap && snap.active_thread_id ? snap.active_thread_id.slice(0, 8) : '';
+    const ac = snap && snap.auto_compact;
+    if (ac && typeof ac === 'object' && !state.savingAutoCompact) {
+      if (document.activeElement !== els.autoCompactToggle) {
+        els.autoCompactToggle.checked = Boolean(ac.enabled);
+      }
+      if (document.activeElement !== els.autoCompactThreshold && Number.isFinite(Number(ac.thresholdPercent))) {
+        els.autoCompactThreshold.value = String(ac.thresholdPercent);
+      }
+    }
 
     if (!runs.length) {
       els.sessionList.innerHTML = `<div class="empty-state"><div class="empty-title">暂无 Antigravity 会话</div><div class="empty-desc">${state.scope === 'current' ? '当前 Codex 线程尚未调用 Antigravity，或可点击上方切换查看全部。' : '尚未发现 Antigravity 子 Agent 记录。'}</div></div>`;
@@ -757,6 +803,36 @@
     state.detail = null;
     refreshAll();
   });
+
+  async function saveAutoCompact() {
+    const enabled = Boolean(els.autoCompactToggle.checked);
+    let threshold = parseInt(els.autoCompactThreshold.value, 10);
+    if (!Number.isFinite(threshold)) threshold = 80;
+    threshold = Math.max(50, Math.min(95, threshold));
+    els.autoCompactThreshold.value = String(threshold);
+    state.savingAutoCompact = true;
+    try {
+      const res = await callServer('antigravity_set_auto_compact', {
+        enabled,
+        threshold_percent: threshold,
+      });
+      if (res?.isError) {
+        const msg = res?.structuredContent?.errors?.[0] || res?.content?.[0]?.text || '保存失败';
+        throw new Error(msg);
+      }
+      if (state.snapshot && res?.structuredContent?.autoCompact) {
+        state.snapshot.auto_compact = res.structuredContent.autoCompact;
+      }
+      showToast(enabled ? `全局自动压缩已开启（阈值 ${threshold}%）` : '全局自动压缩已关闭');
+    } catch (err) {
+      showToast(err?.message ? `设置失败: ${err.message}` : '自动压缩设置失败');
+      refreshAll();
+    } finally {
+      state.savingAutoCompact = false;
+    }
+  }
+  els.autoCompactToggle.addEventListener('change', saveAutoCompact);
+  els.autoCompactThreshold.addEventListener('change', saveAutoCompact);
 
   els.autoRefreshBtn.addEventListener('click', () => {
     state.autoRefresh = !state.autoRefresh;

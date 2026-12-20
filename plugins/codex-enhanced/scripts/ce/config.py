@@ -75,6 +75,32 @@ def validate_config(cfg: Any) -> tuple[dict[str, Any], list[str]]:
     elif ag_in is not None:
         warnings.append("config.antigravity must be an object; ignored")
 
+    auto_in = cfg.get("autoCompact")
+    if isinstance(auto_in, dict):
+        for key, item in auto_in.items():
+            if key not in merged["autoCompact"]:
+                warnings.append(f"unknown config key autoCompact.{key}; ignored")
+                continue
+            if key == "enabled":
+                if type(item) is not bool:
+                    warnings.append("autoCompact.enabled must be boolean")
+                    continue
+            elif key == "thresholdPercent":
+                if type(item) is not int or not (50 <= item <= 95):
+                    warnings.append("autoCompact.thresholdPercent must be 50..95")
+                    continue
+            elif key == "cooldownSeconds":
+                if type(item) is not int or not (10 <= item <= 3600):
+                    warnings.append("autoCompact.cooldownSeconds must be 10..3600")
+                    continue
+            elif key == "pollIntervalSeconds":
+                if type(item) is not int or not (2 <= item <= 60):
+                    warnings.append("autoCompact.pollIntervalSeconds must be 2..60")
+                    continue
+            merged["autoCompact"][key] = item
+    elif auto_in is not None:
+        warnings.append("config.autoCompact must be an object; ignored")
+
     log_in = cfg.get("logging")
     if isinstance(log_in, dict):
         for key, item in log_in.items():
@@ -126,6 +152,38 @@ def save_config(cfg: dict[str, Any], explicit_data_dir: str | Path | None = None
         if tmp_path is not None:
             tmp_path.unlink(missing_ok=True)
     return path
+
+
+def save_auto_compact_config(
+    *,
+    enabled: bool | None = None,
+    threshold_percent: int | None = None,
+    explicit_data_dir: str | Path | None = None,
+) -> dict[str, Any]:
+    path = config_file(explicit_data_dir)
+    current: dict[str, Any] = {}
+    if path.is_file():
+        try:
+            loaded = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                current = loaded
+        except (OSError, ValueError):
+            current = {}
+    merged, _ = validate_config(current)
+    if enabled is not None:
+        if type(enabled) is not bool:
+            raise ValueError("enabled must be boolean")
+        merged["autoCompact"]["enabled"] = enabled
+    if threshold_percent is not None:
+        if type(threshold_percent) is not int or not (50 <= threshold_percent <= 95):
+            raise ValueError("threshold_percent must be an integer between 50 and 95")
+        merged["autoCompact"]["thresholdPercent"] = threshold_percent
+    saved_path = save_config(merged, explicit_data_dir=explicit_data_dir)
+    return {
+        "status": "ok",
+        "autoCompact": merged["autoCompact"],
+        "config_path": str(saved_path),
+    }
 
 
 _SENSITIVE_KEY = re.compile(r"(?:token|secret|password|credential|auth(?:orization)?|api[-_]?key|cookie)", re.I)

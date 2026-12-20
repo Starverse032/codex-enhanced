@@ -26,7 +26,8 @@ from ce.antigravity_sessions import (  # noqa: E402
     read_session_detail,
     render_monitor_html,
 )
-from ce.config import VALID_BACKENDS, VALID_EFFORTS, VALID_MODES, load_config, redact  # noqa: E402
+from ce.codex_auto_compact import start_auto_compact_watcher  # noqa: E402
+from ce.config import VALID_BACKENDS, VALID_EFFORTS, VALID_MODES, load_config, redact, save_auto_compact_config  # noqa: E402
 from ce.doctor import run_doctor  # noqa: E402
 
 VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
@@ -258,6 +259,15 @@ TOOLS: dict[str, dict[str, Any]] = {
             ("conversation_id",),
             meta=MODEL_APP_META,
         ),
+        definition(
+            "antigravity_set_auto_compact",
+            "Toggle global automatic post-turn context compaction for Codex Desktop threads.",
+            {
+                "enabled": BOOL,
+                "threshold_percent": integer(50, 95),
+            },
+            meta=MODEL_APP_META,
+        ),
     )
 }
 
@@ -361,6 +371,12 @@ class Service:
                 bridge_dir=bridge_dir,
             )
 
+        if name == "antigravity_set_auto_compact":
+            return save_auto_compact_config(
+                enabled=fields.get("enabled"),
+                threshold_percent=fields.get("threshold_percent"),
+            )
+
         if name == "antigravity_wait":
             return wait_run(fields["run_dir"], timeout_s=fields.get("timeout", 60), stop_event=self.closed)
         if name == "antigravity_status":
@@ -416,6 +432,7 @@ class Service:
                 state_dir=state_dir,
                 bridge_dir=bridge_dir,
             )
+            snap["auto_compact"] = cfg["autoCompact"]
             if name == "antigravity_panel_data":
                 return snap
             return {"snapshot": snap, "detail": None}
@@ -489,6 +506,7 @@ def main() -> None:
     logging.basicConfig(stream=sys.stderr)
     lock = threading.Lock()
     service = Service()
+    start_auto_compact_watcher(service.closed)
     version = "2025-11-25"
     workers = ThreadPoolExecutor(max_workers=16)
     slots = threading.BoundedSemaphore(16)

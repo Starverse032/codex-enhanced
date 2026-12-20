@@ -35,8 +35,9 @@ class McpServerAndPanelTests(IsolatedCETestCase):
         self.assertEqual(rows[1]["result"]["capabilities"]["extensions"]["io.modelcontextprotocol/ui"], {})
         self.assertTrue(rows[1]["result"]["serverInfo"].get("icons"))
         tools = {t["name"]: t for t in rows[3]["result"]["tools"]}
-        self.assertEqual(len(tools), 13)
+        self.assertEqual(len(tools), 14)
         self.assertIn("antigravity_sync_desktop", tools)
+        self.assertIn("antigravity_set_auto_compact", tools)
         self.assertEqual(
             tools["antigravity_sidebar"]["_meta"]["openai/ui"]["entrypoints"],
             [{"type": "global"}],
@@ -117,6 +118,64 @@ class McpServerAndPanelTests(IsolatedCETestCase):
         read_res = rows[3]["result"]["structuredContent"]
         self.assertEqual(read_res["turns"][0]["user_prompt"], "Hello AG")
         self.assertEqual(read_res["turns"][0]["assistant_reply"], "Hi Codex")
+
+    def test_mcp_set_auto_compact_persists_and_reflects_in_snapshot(self):
+        proc = subprocess.Popen(
+            [sys.executable, "-I", "-B", str(MCP)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=os.environ.copy(),
+        )
+        try:
+            def call(req_obj):
+                proc.stdin.write((json.dumps(req_obj) + "\n").encode("utf-8"))
+                proc.stdin.flush()
+                line = proc.stdout.readline()
+                if not line:
+                    self.fail(proc.stderr.read().decode("utf-8", "replace"))
+                return json.loads(line.decode("utf-8"))
+
+            call({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}})
+            set_resp = call({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "antigravity_set_auto_compact",
+                    "arguments": {"enabled": True, "threshold_percent": 75},
+                },
+            })
+            snap_resp = call({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "antigravity_panel_data",
+                    "arguments": {"action": "snapshot", "scope": "all"},
+                },
+            })
+        finally:
+            if proc.stdin and not proc.stdin.closed:
+                proc.stdin.close()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=2)
+            stderr_out = proc.stderr.read().decode("utf-8", "replace") if proc.stderr else ""
+            if proc.stdout:
+                proc.stdout.close()
+            if proc.stderr:
+                proc.stderr.close()
+        self.assertEqual(proc.returncode, 0, stderr_out)
+        set_msg = set_resp["result"]
+        self.assertFalse(set_msg["isError"], set_msg)
+        self.assertTrue(set_msg["structuredContent"]["autoCompact"]["enabled"])
+        self.assertEqual(set_msg["structuredContent"]["autoCompact"]["thresholdPercent"], 75)
+        snap = snap_resp["result"]["structuredContent"]
+        self.assertTrue(snap["auto_compact"]["enabled"])
+        self.assertEqual(snap["auto_compact"]["thresholdPercent"], 75)
 
     def test_mcp_panel_send_allows_empty_workdir_on_desktop_sidecar(self):
         cid = "ag-conv-noworkdir-1"

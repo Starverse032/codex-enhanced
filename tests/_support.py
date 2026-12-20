@@ -31,7 +31,7 @@ class IsolatedCETestCase(unittest.TestCase):
         self.repo = self.root / "repo"
         for p in (self.data, self.bridge, self.codex, self.home, self.ag_app, self.ag_cfg, self.repo):
             p.mkdir(parents=True, exist_ok=True)
-        env = {key: os.environ[key] for key in ("SystemRoot", "WINDIR", "COMSPEC") if key in os.environ}
+        env = {key: os.environ[key] for key in ("SystemRoot", "WINDIR", "COMSPEC", "SystemDrive", "ProgramData") if key in os.environ}
         env.update({
             "CODEX_ENHANCED_DATA": str(self.data),
             "AGENT_BRIDGE_DIR": str(self.bridge),
